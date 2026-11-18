@@ -40,7 +40,7 @@ Development and every real run so far happened on an Apple Silicon Mac. Treat Li
 Boosty posts need a logged-in session, and `--browser` is the only way to pass cookies. On the VPS, log in through a headless browser that `yt-dlp` can read:
 
 - **Browser:** use Chromium or Firefox. `--browser` takes only a name from `yt_dlp.cookies.SUPPORTED_BROWSERS`, which leaves out PhantomJS.
-- **Profile:** use that browser's default profile, for example `--browser chromium`. Profile paths such as `firefox:/path` are rejected, and a temporary automation profile is never read. To use a custom profile, add support in `build_options`.
+- **Profile:** use that browser's default profile, for example `--browser chromium`. Profile paths such as `firefox:/path` are rejected, and a temporary automation profile is never read. To use a custom profile, add support in `sources`.
 
 This flow is untested. Confirm it on a Boosty post the account can access, and report a captcha or login challenge to the user. Credentials stay out of the repository, logs and command-line arguments.
 

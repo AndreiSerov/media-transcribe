@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 from typing import ClassVar
 
@@ -25,6 +26,7 @@ def ytdlp(monkeypatch):
         result: ClassVar[dict] = {}
         error: ClassVar[Exception | None] = None
         built: ClassVar[list[dict]] = []
+        partial: ClassVar[bool] = False
 
         def __init__(self, options):
             self.options = options
@@ -43,10 +45,13 @@ def ytdlp(monkeypatch):
 
         def download(self, urls):
             template = self.options["outtmpl"]["default"]
+            if Fake.partial:
+                Path(template.replace("%(ext)s", "m4a.part")).write_bytes(b"x")
             Path(template.replace("%(ext)s", "m4a")).write_bytes(b"x")
 
     Fake.built = []
     Fake.error = None
+    Fake.partial = False
     monkeypatch.setattr(sources, "YoutubeDL", Fake)
     return Fake
 
@@ -71,6 +76,7 @@ def test_feed_item_is_named_after_the_episode(tmp_path, ytdlp, capsys):
         "-e850ca68-c50"
     )
     assert "500 items; using item 2" in capsys.readouterr().err
+    assert len(ytdlp.built) == 2
     assert all(options["playlist_items"] == "2" for options in ytdlp.built)
 
 
@@ -121,9 +127,11 @@ def test_playlist_without_entries_is_a_source_error(tmp_path, ytdlp):
 def test_cookies_are_used_only_when_a_browser_is_given(tmp_path, ytdlp):
     ytdlp.result = {"id": "abc", "title": "Episode"}
     sources.fetch("https://example.com/x", tmp_path)
+    assert len(ytdlp.built) == 2
     assert all("cookiesfrombrowser" not in options for options in ytdlp.built)
     ytdlp.built.clear()
     sources.fetch("https://example.com/x", tmp_path, browser="firefox")
+    assert len(ytdlp.built) == 2
     assert all(options["cookiesfrombrowser"] == ("firefox",) for options in ytdlp.built)
 
 
@@ -150,3 +158,46 @@ def test_paid_content_error_suggests_browser_only_when_none_was_given(tmp_path, 
         sources.fetch("https://boosty.to/a/posts/b", tmp_path, browser="firefox")
     assert "--browser" not in str(caught.value)
     assert not str(caught.value).startswith("ERROR")
+
+
+def test_feed_title_is_the_entry_title(tmp_path, ytdlp):
+    ytdlp.result = load("podcast-feed-item-2.json")
+    media = sources.fetch(FEED_URL, tmp_path, item=2)
+    assert media.title == ytdlp.result["entries"][0]["title"]
+
+
+def test_playlist_skips_none_entries(tmp_path, ytdlp):
+    ytdlp.result = {"title": "Feed", "entries": [None, {"id": "abc", "title": "Episode"}]}
+    assert sources.fetch("https://example.com/feed", tmp_path).folder.name == "Episode-abc"
+
+
+def test_slug_drops_trailing_dash_at_cut(tmp_path, ytdlp):
+    ytdlp.result = {"id": "abc", "title": "a" * 79 + " b"}
+    assert sources.fetch("https://example.com/x", tmp_path).folder.name == "a" * 79 + "-abc"
+
+
+def test_id_is_cleaned_before_it_is_cut(tmp_path, ytdlp):
+    ytdlp.result = {"id": "ab/cd/ef/gh/ij/kl/mn", "title": "T"}
+    assert sources.fetch("https://example.com/x", tmp_path).folder.name == "T-abcdefghijkl"
+
+
+def test_playlists_are_not_followed(tmp_path, ytdlp):
+    ytdlp.result = {"id": "abc", "title": "Episode"}
+    sources.fetch("https://example.com/x", tmp_path)
+    assert len(ytdlp.built) == 2
+    assert all(options["noplaylist"] is True for options in ytdlp.built)
+
+
+def test_partial_downloads_are_not_returned(tmp_path, ytdlp):
+    ytdlp.result = {"id": "abc", "title": "Episode"}
+    ytdlp.partial = True
+    assert sources.fetch("https://example.com/x", tmp_path).path.name == "source.m4a"
+
+
+def test_newest_downloaded_file_is_returned(tmp_path, ytdlp):
+    ytdlp.result = {"id": "abc", "title": "Episode"}
+    old = tmp_path / "Episode-abc" / "source.webm"
+    old.parent.mkdir()
+    old.write_bytes(b"x")
+    os.utime(old, (1, 1))
+    assert sources.fetch("https://example.com/x", tmp_path).path.name == "source.m4a"
