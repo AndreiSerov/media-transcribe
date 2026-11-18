@@ -45,9 +45,14 @@ def ytdlp(monkeypatch):
 
         def download(self, urls):
             template = self.options["outtmpl"]["default"]
+            finished = Path(template.replace("%(ext)s", "m4a"))
+            finished.write_bytes(b"x")
             if Fake.partial:
-                Path(template.replace("%(ext)s", "m4a.part")).write_bytes(b"x")
-            Path(template.replace("%(ext)s", "m4a")).write_bytes(b"x")
+                # Newer than the finished file, so only skipping .part keeps it out.
+                part = Path(template.replace("%(ext)s", "m4a.part"))
+                part.write_bytes(b"x")
+                later = finished.stat().st_mtime + 60
+                os.utime(part, (later, later))
 
     Fake.built = []
     Fake.error = None
