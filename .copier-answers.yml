@@ -1,0 +1,16 @@
+# Written by Copier. Run `copier update` instead of editing this file.
+_commit: v1.0.0-24-ge7fca41
+_src_path: ../harness-template
+ci: true
+ci_runner: macos-latest
+description: A CLI that downloads media through yt-dlp and transcribes it locally
+    with mlx-whisper.
+issue_tracker: local-markdown
+optional_skills:
+- skills/engineering/improve-codebase-architecture
+- skills/productivity/grill-me
+private_paths:
+- transcripts
+project_name: media-transcribe
+stack: python-uv
+use_opencode: false

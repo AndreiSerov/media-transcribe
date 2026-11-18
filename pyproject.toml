@@ -14,6 +14,7 @@ media-transcribe = "media_transcribe.cli:main"
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.17",
     "pytest>=8",
     "ruff>=0.8",
 ]
@@ -27,3 +28,26 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.importlinter]
+root_package = "media_transcribe"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "cli sits on top of sources and transcribe, which stay independent"
+type = "layers"
+layers = ["media_transcribe.cli", "media_transcribe.sources | media_transcribe.transcribe"]
+
+[[tool.importlinter.contracts]]
+name = "Only sources talks to yt-dlp"
+type = "forbidden"
+source_modules = ["media_transcribe.cli", "media_transcribe.transcribe"]
+forbidden_modules = ["yt_dlp"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only transcribe talks to mlx-whisper"
+type = "forbidden"
+source_modules = ["media_transcribe.cli", "media_transcribe.sources"]
+forbidden_modules = ["mlx_whisper"]
+allow_indirect_imports = true

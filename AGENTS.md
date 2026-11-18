@@ -2,9 +2,27 @@
 
 A CLI that downloads media through `yt-dlp` and transcribes it locally with `mlx-whisper`. See `README.md` for usage and options.
 
+Before feature work, read [`docs/agents/workflow.md`](docs/agents/workflow.md). Before any change, follow [`docs/agents/agreements.md`](docs/agents/agreements.md). Before naming anything, read [`GLOSSARY.md`](GLOSSARY.md).
+
+## Agent skills
+
+Install them with `scripts/sync-skills`. They come from the sources pinned in `.claude/skills.toml`.
+
+### Issue tracker
+
+Issues and specs live as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The default five role names. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
 ## Done means
 
-`uv run pytest && uv run ruff check && uv run ruff format --check` all pass.
+`scripts/check` passes. Work needing real hardware, permissions or accounts is marked `manual`, and the user runs it. Report it as not run.
 
 Tests fake `yt-dlp` and Whisper, so a change to downloading or transcription also needs a real run on a short public clip, such as `uv run media-transcribe 'https://www.youtube.com/watch?v=jNQXAC9IVRw' -m tiny`. Build fakes from what `yt-dlp` really returns: a guessed result shape once let the tests pass while Boosty folders were named `Video-...`. Report anything you could not run as not run.
 
