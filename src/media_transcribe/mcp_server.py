@@ -5,6 +5,7 @@ Stdout carries the protocol, so nothing in this process may print there.
 
 from pathlib import Path
 
+import anyio
 import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -13,16 +14,19 @@ from media_transcribe import pipeline, transcribe
 from media_transcribe.errors import UserError
 
 server = MCPServer("media-transcribe")
+# One run at a time: they share the GPU, and a retried call must not start a second run.
+_one_run = anyio.CapacityLimiter(1)
 
 
 @server.tool(
     name="transcribe",
     description=(
-        "Transcribe a video or audio link (YouTube, Boosty, podcast, RSS feed) or a local media "
-        "file with Whisper on this Mac and return the absolute path of transcript.txt, with "
-        "transcript.json beside it. A run takes minutes. The files land in `out`, which "
-        "defaults to a `transcripts` folder in the server's working folder; pass an absolute "
-        "`out` inside your workspace if you need to read the files there."
+        "Transcribe a Source, a URL (YouTube, Boosty, podcast, RSS feed) or a local media "
+        "path, with Whisper on this Mac and return the absolute path of transcript.txt, with "
+        "transcript.json beside it. A run takes minutes. Runs queue and go one at a time, and "
+        "a retry does not stop an earlier run. The files land in `out`, which defaults to a "
+        "`transcripts` folder in the MCP server's working folder; pass an absolute `out` "
+        "inside your workspace if you need to read the files there."
     ),
 )
 async def transcribe_source(
@@ -43,7 +47,7 @@ async def transcribe_source(
         )
 
     try:
-        path = await anyio.to_thread.run_sync(work)
+        path = await anyio.to_thread.run_sync(work, limiter=_one_run)
     except UserError as error:
         raise ToolError(str(error)) from error
     return str(path.resolve())

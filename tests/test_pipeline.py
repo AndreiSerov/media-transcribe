@@ -1,18 +1,14 @@
+import json
 import shutil
 
 import pytest
-from support import RESULT, fake_whisper
+from support import RESULT, fake_whisper, load
 
-from media_transcribe import pipeline, sources
+from media_transcribe import pipeline, sources, transcribe
 from media_transcribe.errors import UserError
 
 
-@pytest.fixture(autouse=True)
-def has_ffmpeg(monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name: f"/bin/{name}")
-
-
-def test_run_on_a_local_file_returns_the_transcript_path(tmp_path, monkeypatch, capsys):
+def test_run_on_a_local_file_returns_the_transcript_path(has_ffmpeg, tmp_path, monkeypatch, capsys):
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     fake_whisper(monkeypatch, lambda path, **options: RESULT)
@@ -31,3 +27,24 @@ def test_run_without_ffmpeg_raises_before_fetching(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "fetch", fetch)
     with pytest.raises(UserError, match="brew install ffmpeg"):
         pipeline.run("x.mp3", tmp_path)
+
+
+def test_pipeline_passes_every_option_through(has_ffmpeg, tmp_path, monkeypatch, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    seen = {}
+    fake_whisper(monkeypatch, lambda path, **options: seen.update(options) or RESULT)
+    path = pipeline.run(
+        "https://www.youtube.com/watch?v=nBVuemyrMgE",
+        tmp_path,
+        model="large-v3",
+        language="ru",
+        browser="firefox",
+        item=2,
+    )
+    assert seen["path_or_hf_repo"] == transcribe.MODELS["large-v3"]
+    assert seen["language"] == "ru"
+    assert ytdlp.built[0]["cookiesfrombrowser"] == ("firefox",)
+    assert ytdlp.built[0]["playlist_items"] == "2"
+    saved = json.loads((path.parent / "transcript.json").read_text(encoding="utf-8"))
+    assert saved["title"] == ytdlp.result["title"]
+    assert saved["model"] == "large-v3"

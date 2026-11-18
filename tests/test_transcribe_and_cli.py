@@ -52,6 +52,8 @@ def test_run_without_metal_raises_a_transcribe_error_pointing_to_the_mcp_server(
     with pytest.raises(transcribe.TranscribeError, match="MCP server") as caught:
         run_with_defaults(tmp_path)
     assert "Metal" in str(caught.value)
+    assert "outside the sandbox" in str(caught.value)
+    assert "trusted" in str(caught.value)
     assert isinstance(caught.value, UserError)
 
 

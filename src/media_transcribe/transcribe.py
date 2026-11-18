@@ -3,6 +3,7 @@
 import contextlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 from media_transcribe.errors import UserError
@@ -21,6 +22,8 @@ class TranscribeError(UserError):
 # Importing mlx.core a second time after it failed aborts the interpreter, which would kill
 # a long-running MCP server, so a failed import is remembered instead of retried.
 _metal_missing = False
+# Two threads importing at once would both reach the failing import, so one at a time.
+_import_lock = threading.Lock()
 
 
 def run(
@@ -36,19 +39,20 @@ def run(
     global _metal_missing
     no_metal = TranscribeError(
         "Whisper needs the Metal GPU, which this process can't reach. "
-        "An agent in a sandbox (Codex, the ChatGPT app) should call the "
-        "media-transcribe MCP server instead; see the README."
+        "Run the media-transcribe MCP server outside the sandbox: Codex does that only "
+        "for a trusted project, so trust this one (see the README)."
     )
-    if _metal_missing:
-        raise no_metal
-    try:
-        # Imported here because mlx-whisper takes seconds to load and --help should not wait.
-        import mlx_whisper
-    except ImportError as error:
-        if "No Metal device" not in str(error):
-            raise
-        _metal_missing = True
-        raise no_metal from error
+    with _import_lock:
+        if _metal_missing:
+            raise no_metal
+        try:
+            # Imported here because mlx-whisper takes seconds to load and --help should not wait.
+            import mlx_whisper
+        except ImportError as error:
+            if "No Metal device" not in str(error):
+                raise
+            _metal_missing = True
+            raise no_metal from error
 
     # mlx-whisper prints the detected language to stdout, which is reserved for the Transcript path.
     with contextlib.redirect_stdout(sys.stderr):

@@ -79,5 +79,5 @@ source_modules = [
     "media_transcribe.transcribe",
     "media_transcribe.errors",
 ]
-forbidden_modules = ["mcp"]
+forbidden_modules = ["mcp", "mcp_types"]
 allow_indirect_imports = true

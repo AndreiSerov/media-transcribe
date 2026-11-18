@@ -1,11 +1,17 @@
 import copy
 import os
+import shutil
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
 from media_transcribe import sources, transcribe
+
+
+@pytest.fixture
+def has_ffmpeg(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: f"/bin/{name}")
 
 
 @pytest.fixture(autouse=True)
