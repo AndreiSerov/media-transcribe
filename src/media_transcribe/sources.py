@@ -22,14 +22,14 @@ class Media:
     folder: Path
 
 
-def slugify(title: str, media_id: str = "", max_length: int = 80) -> str:
+def _slugify(title: str, media_id: str = "", max_length: int = 80) -> str:
     """Make a folder name, keeping Cyrillic and adding the id so episodes never collide."""
     slug = re.sub(r"[^\w]+", "-", title, flags=re.UNICODE).strip("-_")[:max_length].rstrip("-_")
     safe_id = re.sub(r"[^\w-]+", "", media_id)[:12]
     return "-".join(part for part in (slug, safe_id) if part) or "untitled"
 
 
-def build_options(browser: str | None, item: int, outtmpl: str | None = None) -> dict:
+def _build_options(browser: str | None, item: int, outtmpl: str | None = None) -> dict:
     options = {
         # The smallest video is enough when a site has no separate audio track.
         "format": "bestaudio/worst",
@@ -49,7 +49,7 @@ def build_options(browser: str | None, item: int, outtmpl: str | None = None) ->
     return options
 
 
-def pick_entry(info: dict) -> dict:
+def _pick_entry(info: dict) -> dict:
     """Return the single media item from a yt-dlp result, which may wrap it in a playlist."""
     if "entries" not in info:
         return info
@@ -59,7 +59,7 @@ def pick_entry(info: dict) -> dict:
     return entries[0]
 
 
-def pick_title(info: dict, entry: dict) -> str:
+def _pick_title(info: dict, entry: dict) -> str:
     # Boosty calls every video "Video"; yt-dlp keeps the post's title in alt_title.
     if entry.get("extractor_key") == "Boosty" and entry.get("alt_title"):
         return entry["alt_title"]
@@ -69,7 +69,7 @@ def pick_title(info: dict, entry: dict) -> str:
 def fetch(source: str, out_root: Path, browser: str | None = None, item: int = 1) -> Media:
     local = Path(source).expanduser()
     if local.is_file():
-        return Media(local.resolve(), local.stem, out_root / slugify(local.stem))
+        return Media(local.resolve(), local.stem, out_root / _slugify(local.stem))
     if not re.match(r"https?://", source):
         raise SourceError(f"Not an existing file or an http(s) URL: {source}")
     return _download(source, out_root, browser, item)
@@ -77,19 +77,19 @@ def fetch(source: str, out_root: Path, browser: str | None = None, item: int = 1
 
 def _download(url: str, out_root: Path, browser: str | None, item: int) -> Media:
     try:
-        with YoutubeDL(build_options(browser, item)) as ydl:
+        with YoutubeDL(_build_options(browser, item)) as ydl:
             info = ydl.extract_info(url, download=False)
-        entry = pick_entry(info)
-        title = pick_title(info, entry)
+        entry = _pick_entry(info)
+        title = _pick_title(info, entry)
         count = info.get("playlist_count") or 0
         if count > 1:
             print(f"This link has {count} items; using item {item} (see --item).", file=sys.stderr)
 
-        folder = out_root / slugify(title, str(entry.get("id", "")))
+        folder = out_root / _slugify(title, str(entry.get("id", "")))
         folder.mkdir(parents=True, exist_ok=True)
         print(f"Downloading: {title}", file=sys.stderr)
         # yt-dlp skips a finished file and resumes a partial one, so reruns stay cheap.
-        with YoutubeDL(build_options(browser, item, str(folder / "source.%(ext)s"))) as ydl:
+        with YoutubeDL(_build_options(browser, item, str(folder / "source.%(ext)s"))) as ydl:
             ydl.download([url])
     except DownloadError as error:
         raise SourceError(_explain(error, browser)) from error

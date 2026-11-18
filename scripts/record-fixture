@@ -46,7 +46,7 @@ def trim(value):
 
 # Usage: scripts/record-fixture <url> <item> <out.json>
 url, item, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-with YoutubeDL(sources.build_options(None, item)) as ydl:
+with YoutubeDL(sources._build_options(None, item)) as ydl:
     info = ydl.sanitize_info(ydl.extract_info(url, download=False))
 if "entries" in info:
     info["entries"] = list(info["entries"])
