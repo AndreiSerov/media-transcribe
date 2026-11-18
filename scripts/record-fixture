@@ -1,0 +1,54 @@
+#!/usr/bin/env -S uv run python
+"""Record what yt-dlp returns to sources.fetch, without formats, URLs or headers."""
+
+import json
+import sys
+
+from yt_dlp import YoutubeDL
+
+from media_transcribe import sources
+
+DROP = {
+    "formats",
+    "thumbnails",
+    "thumbnail",
+    "http_headers",
+    "subtitles",
+    "automatic_captions",
+    "requested_formats",
+    "requested_downloads",
+    "requested_subtitles",
+    "heatmap",
+    "chapters",
+    "url",
+    "manifest_url",
+    "fragments",
+    "cookies",
+    "description",
+    "_format_sort_fields",
+    "format",
+    "format_id",
+    "format_note",
+    "_version",
+    "webpage_url_basename",
+    "tags",
+    "categories",
+}
+
+
+def trim(value):
+    if isinstance(value, dict):
+        return {k: trim(v) for k, v in value.items() if k not in DROP and not k.endswith("_url")}
+    if isinstance(value, list):
+        return [trim(v) for v in value]
+    return value
+
+
+# Usage: scripts/record-fixture <url> <item> <out.json>
+url, item, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with YoutubeDL(sources.build_options(None, item)) as ydl:
+    info = ydl.sanitize_info(ydl.extract_info(url, download=False))
+if "entries" in info:
+    info["entries"] = list(info["entries"])
+with open(out, "w", encoding="utf-8") as file:
+    json.dump(trim(info), file, ensure_ascii=False, indent=1, sort_keys=True)

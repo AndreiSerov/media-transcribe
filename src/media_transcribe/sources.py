@@ -8,8 +8,10 @@ from pathlib import Path
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
+from media_transcribe.errors import UserError
 
-class SourceError(Exception):
+
+class SourceError(UserError):
     """The source could not be read; the message is meant for the user."""
 
 

@@ -34,9 +34,13 @@ root_package = "media_transcribe"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "cli sits on top of sources and transcribe, which stay independent"
+name = "cli on top, then sources and transcribe, which stay independent, then errors"
 type = "layers"
-layers = ["media_transcribe.cli", "media_transcribe.sources | media_transcribe.transcribe"]
+layers = [
+    "media_transcribe.cli",
+    "media_transcribe.sources | media_transcribe.transcribe",
+    "media_transcribe.errors",
+]
 
 [[tool.importlinter.contracts]]
 name = "Only sources talks to yt-dlp"
