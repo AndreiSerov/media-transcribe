@@ -5,12 +5,14 @@ description = "Transcribe audio from Boosty, YouTube, podcasts and local files o
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "mcp>=2.3.0",
     "mlx-whisper>=0.4.3",
     "yt-dlp[default]>=2026.10.26",
 ]
 
 [project.scripts]
 media-transcribe = "media_transcribe.cli:main"
+media-transcribe-mcp = "media_transcribe.mcp_server:main"
 
 [dependency-groups]
 dev = [
@@ -34,10 +36,11 @@ root_package = "media_transcribe"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "cli on top, then sources and transcribe, which stay independent, then errors"
+name = "cli and mcp_server on top, then pipeline, then sources and transcribe, then errors"
 type = "layers"
 layers = [
-    "media_transcribe.cli",
+    "media_transcribe.cli | media_transcribe.mcp_server",
+    "media_transcribe.pipeline",
     "media_transcribe.sources | media_transcribe.transcribe",
     "media_transcribe.errors",
 ]
@@ -45,13 +48,36 @@ layers = [
 [[tool.importlinter.contracts]]
 name = "Only sources talks to yt-dlp"
 type = "forbidden"
-source_modules = ["media_transcribe.cli", "media_transcribe.transcribe"]
+source_modules = [
+    "media_transcribe.cli",
+    "media_transcribe.pipeline",
+    "media_transcribe.mcp_server",
+    "media_transcribe.transcribe",
+]
 forbidden_modules = ["yt_dlp"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Only transcribe talks to mlx-whisper"
 type = "forbidden"
-source_modules = ["media_transcribe.cli", "media_transcribe.sources"]
+source_modules = [
+    "media_transcribe.cli",
+    "media_transcribe.pipeline",
+    "media_transcribe.mcp_server",
+    "media_transcribe.sources",
+]
 forbidden_modules = ["mlx_whisper"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only mcp_server talks to mcp"
+type = "forbidden"
+source_modules = [
+    "media_transcribe.cli",
+    "media_transcribe.pipeline",
+    "media_transcribe.sources",
+    "media_transcribe.transcribe",
+    "media_transcribe.errors",
+]
+forbidden_modules = ["mcp"]
 allow_indirect_imports = true

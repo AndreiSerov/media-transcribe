@@ -1,11 +1,10 @@
 """Command line entry point. The Transcript path goes to stdout, everything else to stderr."""
 
 import argparse
-import shutil
 import sys
 from pathlib import Path
 
-from media_transcribe import sources, transcribe
+from media_transcribe import pipeline, transcribe
 from media_transcribe.errors import UserError
 
 
@@ -33,19 +32,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if shutil.which("ffmpeg") is None:
-        print("ffmpeg is required: brew install ffmpeg", file=sys.stderr)
-        return 1
     try:
-        media = sources.fetch(args.source, args.out, args.browser, args.item)
-        print(f"Transcribing with {args.model}: {media.path.name}", file=sys.stderr)
-        transcript = transcribe.run(
-            media.path,
-            media.folder,
+        transcript = pipeline.run(
+            args.source,
+            args.out,
             model=args.model,
             language=args.language,
-            source=args.source,
-            title=media.title,
+            browser=args.browser,
+            item=args.item,
         )
     except UserError as error:
         print(error, file=sys.stderr)

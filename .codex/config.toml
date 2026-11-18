@@ -1,0 +1,7 @@
+# Codex loads this only in a trusted project. Trusting it is what makes Codex start the
+# server outside its sandbox, where Whisper can reach the Metal GPU.
+[mcp_servers.media-transcribe]
+command = "uv"
+args = ["run", "media-transcribe-mcp"]
+startup_timeout_sec = 120
+tool_timeout_sec = 3600

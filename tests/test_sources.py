@@ -1,64 +1,13 @@
-import copy
-import json
 import os
-from pathlib import Path
-from typing import ClassVar
 
 import pytest
+from support import load
 from yt_dlp.utils import DownloadError
 
 from media_transcribe import sources
 
-FIXTURES = Path(__file__).parent / "fixtures"
 YOUTUBE_URL = "https://www.youtube.com/watch?v=nBVuemyrMgE"
 FEED_URL = "https://feeds.npr.org/510318/podcast.xml"
-
-
-def load(name: str) -> dict:
-    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
-
-
-@pytest.fixture
-def ytdlp(monkeypatch):
-    """Fake yt-dlp: returns `result` (copied per call), records options, writes source.m4a."""
-
-    class Fake:
-        result: ClassVar[dict] = {}
-        error: ClassVar[Exception | None] = None
-        built: ClassVar[list[dict]] = []
-        partial: ClassVar[bool] = False
-
-        def __init__(self, options):
-            self.options = options
-            Fake.built.append(options)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def extract_info(self, url, download):
-            if Fake.error:
-                raise Fake.error
-            return copy.deepcopy(Fake.result)
-
-        def download(self, urls):
-            template = self.options["outtmpl"]["default"]
-            finished = Path(template.replace("%(ext)s", "m4a"))
-            finished.write_bytes(b"x")
-            if Fake.partial:
-                # Newer than the finished file, so only skipping .part keeps it out.
-                part = Path(template.replace("%(ext)s", "m4a.part"))
-                part.write_bytes(b"x")
-                later = finished.stat().st_mtime + 60
-                os.utime(part, (later, later))
-
-    Fake.built = []
-    Fake.error = None
-    Fake.partial = False
-    monkeypatch.setattr(sources, "YoutubeDL", Fake)
-    return Fake
 
 
 def test_youtube_video_is_named_after_its_title_and_id(tmp_path, ytdlp, capsys):

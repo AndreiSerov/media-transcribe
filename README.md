@@ -29,6 +29,15 @@ Each source gets its own folder, `transcripts/<title>-<id>/`, holding:
 
 The Transcript path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
 
+## Agents in a sandbox
+
+Whisper needs the Metal GPU, and the sandbox of the Codex app and the ChatGPT app has none, so running the CLI from inside it fails. The MCP server `media-transcribe-mcp` runs on your Mac outside the sandbox and does the work for the agent.
+
+- Codex: `.codex/config.toml` registers the server. Trust this project in Codex once, which is what lets Codex start the server outside its sandbox. Then ask the agent to use the `media-transcribe` MCP tool, for example "transcribe https://... with the media-transcribe tool".
+- Claude Code, if you want it there too: `claude mcp add media-transcribe -- uv run --directory <repo> media-transcribe-mcp`.
+
+The tool is `transcribe(source, model, language, item, browser, out)` and returns the path of `transcript.txt`. A run takes minutes. `out` defaults to `transcripts` in the server's working folder; an agent that needs the files in its workspace passes an absolute `out` there.
+
 ## Limits
 
 - There are no speaker labels.

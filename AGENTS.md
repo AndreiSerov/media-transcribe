@@ -51,4 +51,5 @@ This repository is public. Audio and Transcripts stay in the gitignored `transcr
 ## Conventions
 
 - The Transcript path is the only thing on stdout, so scripts can capture it. Everything else goes to stderr.
+- The MCP server's stdout is the protocol, so nothing else may print there.
 - Commit messages end at the body, with no `Co-Authored-By` line.

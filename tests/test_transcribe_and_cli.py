@@ -1,37 +1,11 @@
-import importlib.abc
 import json
-import sys
-import types
+import shutil
 
 import pytest
+from support import RESULT, fail_import, fake_whisper
 
 from media_transcribe import cli, sources, transcribe
 from media_transcribe.errors import UserError
-
-RESULT = {"language": "ru", "segments": [{"start": 3725.9, "end": 3727.0, "text": "  Привет. "}]}
-
-
-def fake_whisper(monkeypatch, transcribe_fn):
-    monkeypatch.setitem(sys.modules, "mlx_whisper", types.SimpleNamespace(transcribe=transcribe_fn))
-
-
-@pytest.fixture(autouse=True)
-def forget_missing_metal(monkeypatch):
-    monkeypatch.setattr(transcribe, "_metal_missing", False)
-
-
-def fail_import(monkeypatch, message):
-    asked = []
-
-    class Finder(importlib.abc.MetaPathFinder):
-        def find_spec(self, name, path=None, target=None):
-            if name == "mlx_whisper":
-                asked.append(name)
-                raise ImportError(message)
-
-    monkeypatch.delitem(sys.modules, "mlx_whisper", raising=False)
-    monkeypatch.setattr(sys, "meta_path", [Finder(), *sys.meta_path])
-    return asked
 
 
 def run_with_defaults(tmp_path, **overrides):
@@ -175,6 +149,6 @@ def test_main_reports_a_source_error_and_exits_non_zero(tmp_path, monkeypatch, c
 
 
 def test_main_requires_ffmpeg(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     assert cli.main(["x.mp3", "-o", str(tmp_path)]) == 1
     assert "ffmpeg" in capsys.readouterr().err
