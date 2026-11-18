@@ -1,36 +1,92 @@
+import importlib.abc
 import json
 import sys
 import types
 
+import pytest
+
 from media_transcribe import cli, sources, transcribe
+from media_transcribe.errors import UserError
 
 RESULT = {"language": "ru", "segments": [{"start": 3725.9, "end": 3727.0, "text": "  Привет. "}]}
 
 
-def test_stamp_formats_hours_minutes_seconds():
-    assert transcribe.stamp(3725.9) == "01:02:05"
+def fake_whisper(monkeypatch, transcribe_fn):
+    monkeypatch.setitem(sys.modules, "mlx_whisper", types.SimpleNamespace(transcribe=transcribe_fn))
+
+
+def fail_import(monkeypatch, message):
+    class Finder(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name == "mlx_whisper":
+                raise ImportError(message)
+
+    monkeypatch.delitem(sys.modules, "mlx_whisper", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Finder(), *sys.meta_path])
+
+
+def run_it(tmp_path, **overrides):
+    options = {"model": "tiny", "language": None, "source": "https://x", "title": "T"}
+    return transcribe.run(tmp_path / "call.mp3", tmp_path / "new", **{**options, **overrides})
+
+
+def test_run_writes_the_text_and_creates_the_folder(tmp_path, monkeypatch):
+    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+    path = run_it(tmp_path)
+    assert path == tmp_path / "new" / "transcript.txt"
+    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
+
+
+def test_run_writes_json_with_metadata_and_unescaped_cyrillic(tmp_path, monkeypatch):
+    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+    run_it(tmp_path, source="https://x/1", title="Заголовок")
+    raw = (tmp_path / "new" / "transcript.json").read_text(encoding="utf-8")
+    assert "Привет" in raw
+    saved = json.loads(raw)
+    assert saved["source"] == "https://x/1"
+    assert saved["title"] == "Заголовок"
+    assert saved["model"] == "tiny"
+    assert saved["language"] == "ru"
+    assert saved["segments"] == RESULT["segments"]
 
 
 def test_run_keeps_whisper_output_off_stdout(tmp_path, monkeypatch, capsys):
-    def fake_transcribe(path, **options):
+    def noisy(path, **options):
         print("Detected language: English")
         return RESULT
 
-    monkeypatch.setitem(
-        sys.modules, "mlx_whisper", types.SimpleNamespace(transcribe=fake_transcribe)
-    )
-    assert transcribe.run(tmp_path / "call.mp3", "tiny", None) == RESULT
+    fake_whisper(monkeypatch, noisy)
+    run_it(tmp_path)
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "Detected language: English" in captured.err
 
 
-def test_write_outputs_writes_text_and_json_with_metadata(tmp_path):
-    path = transcribe.write_outputs(RESULT, tmp_path / "new", {"title": "T"})
-    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
-    saved = json.loads((tmp_path / "new" / "transcript.json").read_text(encoding="utf-8"))
-    assert saved["title"] == "T"
-    assert saved["language"] == "ru"
+def test_run_without_metal_raises_a_transcribe_error_pointing_to_the_mcp_server(
+    tmp_path, monkeypatch
+):
+    fail_import(monkeypatch, "[metal::load_device] No Metal device available. ...")
+    with pytest.raises(transcribe.TranscribeError, match="MCP server") as caught:
+        run_it(tmp_path)
+    assert "Metal" in str(caught.value)
+    assert isinstance(caught.value, UserError)
+
+
+def test_run_lets_other_import_errors_propagate(tmp_path, monkeypatch):
+    fail_import(monkeypatch, "libfoo.so missing")
+    with pytest.raises(ImportError, match="libfoo") as caught:
+        run_it(tmp_path)
+    assert not isinstance(caught.value, transcribe.TranscribeError)
+
+
+def test_main_reports_a_missing_metal_device_on_stderr(tmp_path, monkeypatch, capsys):
+    fail_import(monkeypatch, "[metal::load_device] No Metal device available.")
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    assert cli.main([str(audio), "-o", str(tmp_path / "out")]) == 1
+    captured = capsys.readouterr()
+    assert "MCP server" in captured.err
+    assert captured.out == ""
 
 
 def test_main_prints_only_the_transcript_path_to_stdout(tmp_path, monkeypatch, capsys):
@@ -38,15 +94,16 @@ def test_main_prints_only_the_transcript_path_to_stdout(tmp_path, monkeypatch, c
     audio.write_bytes(b"x")
     calls = []
 
-    def fake_run(path, model, language):
-        calls.append((path, model, language))
+    def fake_transcribe(path, **options):
+        calls.append((path, options["path_or_hf_repo"], options["language"]))
         return RESULT
 
-    monkeypatch.setattr(transcribe, "run", fake_run)
+    fake_whisper(monkeypatch, fake_transcribe)
     code = cli.main([str(audio), "-o", str(tmp_path / "out"), "-m", "tiny", "-l", "ru"])
     assert code == 0
-    assert capsys.readouterr().out.strip() == str(tmp_path / "out" / "call" / "transcript.txt")
-    assert calls == [(audio.resolve(), "tiny", "ru")]
+    expected = tmp_path / "out" / "call" / "transcript.txt"
+    assert capsys.readouterr().out.strip() == str(expected)
+    assert calls == [(str(audio.resolve()), transcribe.MODELS["tiny"], "ru")]
 
 
 def test_main_reports_a_source_error_and_exits_non_zero(tmp_path, monkeypatch, capsys):

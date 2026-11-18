@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+from media_transcribe.errors import UserError
+
 MODELS = {
     "tiny": "mlx-community/whisper-tiny",
     "turbo": "mlx-community/whisper-large-v3-turbo",
@@ -12,36 +14,59 @@ MODELS = {
 }
 
 
-def run(path: Path, model: str, language: str | None) -> dict:
-    # Imported here because mlx-whisper takes seconds to load and --help should not wait.
-    import mlx_whisper
+class TranscribeError(UserError):
+    """Whisper could not run in this process."""
+
+
+def run(
+    audio: Path,
+    folder: Path,
+    *,
+    model: str,
+    language: str | None,
+    source: str,
+    title: str,
+) -> Path:
+    """Transcribe audio, write the Transcript into folder and return the path of transcript.txt."""
+    try:
+        # Imported here because mlx-whisper takes seconds to load and --help should not wait.
+        import mlx_whisper
+    except ImportError as error:
+        if "No Metal device" not in str(error):
+            raise
+        raise TranscribeError(
+            "Whisper needs the Metal GPU, which this process can't reach. "
+            "An agent in a sandbox (Codex, the ChatGPT app) should call the "
+            "media-transcribe MCP server instead; see the README."
+        ) from error
 
     # mlx-whisper prints the detected language to stdout, which is reserved for the Transcript path.
     with contextlib.redirect_stdout(sys.stderr):
-        return mlx_whisper.transcribe(
-            str(path),
+        result = mlx_whisper.transcribe(
+            str(audio),
             path_or_hf_repo=MODELS[model],
             language=language,
             # Without earlier text as a prompt, one misheard phrase cannot repeat in a loop.
             condition_on_previous_text=False,
             verbose=False,
         )
+    metadata = {"source": source, "title": title, "model": model}
+    return _write_outputs(result, folder, metadata)
 
 
-def stamp(seconds: float) -> str:
+def _stamp(seconds: float) -> str:
     total = int(seconds)
     return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
 
 
-def format_text(segments: list[dict]) -> str:
-    return "".join(f"[{stamp(s['start'])}] {s['text'].strip()}\n" for s in segments)
+def _format_text(segments: list[dict]) -> str:
+    return "".join(f"[{_stamp(s['start'])}] {s['text'].strip()}\n" for s in segments)
 
 
-def write_outputs(result: dict, folder: Path, metadata: dict) -> Path:
-    """Write transcript.txt and transcript.json, and return the path of the text file."""
+def _write_outputs(result: dict, folder: Path, metadata: dict) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     text_path = folder / "transcript.txt"
-    text_path.write_text(format_text(result["segments"]), encoding="utf-8")
+    text_path.write_text(_format_text(result["segments"]), encoding="utf-8")
     (folder / "transcript.json").write_text(
         json.dumps({**metadata, **result}, ensure_ascii=False, indent=1), encoding="utf-8"
     )

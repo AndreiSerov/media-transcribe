@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from media_transcribe import sources, transcribe
+from media_transcribe.errors import UserError
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -37,14 +38,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         media = sources.fetch(args.source, args.out, args.browser, args.item)
-    except sources.SourceError as error:
+        print(f"Transcribing with {args.model}: {media.path.name}", file=sys.stderr)
+        transcript = transcribe.run(
+            media.path,
+            media.folder,
+            model=args.model,
+            language=args.language,
+            source=args.source,
+            title=media.title,
+        )
+    except UserError as error:
         print(error, file=sys.stderr)
         return 1
-
-    print(f"Transcribing with {args.model}: {media.path.name}", file=sys.stderr)
-    result = transcribe.run(media.path, args.model, args.language)
-    metadata = {"source": args.source, "title": media.title, "model": args.model}
-    print(transcribe.write_outputs(result, media.folder, metadata))
+    print(transcript)
     return 0
 
 
