@@ -50,15 +50,6 @@ def test_run_without_metal_raises_a_transcribe_error_pointing_to_the_mcp_server(
     assert isinstance(caught.value, UserError)
 
 
-def test_run_after_a_metal_failure_does_not_retry_the_import(tmp_path, monkeypatch):
-    # A second import of mlx.core aborts the interpreter, which would kill the MCP server.
-    asked = fail_import(monkeypatch, "[metal::load_device] No Metal device available.")
-    for _ in range(2):
-        with pytest.raises(transcribe.TranscribeError):
-            run_with_defaults(tmp_path)
-    assert len(asked) == 1
-
-
 def test_run_lets_an_import_error_that_only_mentions_metal_propagate(tmp_path, monkeypatch):
     fail_import(monkeypatch, "Metal toolchain missing")
     with pytest.raises(ImportError, match="toolchain") as caught:

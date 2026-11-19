@@ -1,16 +1,24 @@
-import importlib.abc
 import json
+import os
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
 import anyio
 import pytest
 from mcp import Client
-from support import RESULT, fail_import, fake_whisper
 
-from media_transcribe import mcp_server, pipeline, transcribe
+from media_transcribe import mcp_server, transcribe
+
+STUB = Path(__file__).parent / "stub_child.py"
+FAKE_WHISPER = Path(__file__).parent / "fake_mlx_whisper_for_child"
+
+
+@pytest.fixture(autouse=True)
+def stub_child(monkeypatch):
+    monkeypatch.setattr(mcp_server, "CHILD_COMMAND", [sys.executable, str(STUB)])
 
 
 def call(tool, arguments):
@@ -23,188 +31,219 @@ def call(tool, arguments):
     return anyio.run(go)
 
 
-@pytest.fixture
-def audio(tmp_path):
-    path = tmp_path / "call.mp3"
-    path.write_bytes(b"x")
-    return path
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait_until(condition, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def read_pids(out):
+    assert wait_until(lambda: (out / "pids").exists() and (out / "pids").read_text().count(" "))
+    return [int(pid) for pid in (out / "pids").read_text().split()]
 
 
 def test_the_server_offers_one_tool_that_requires_a_source():
     tools = call(None, None).tools
     assert [tool.name for tool in tools] == ["transcribe"]
     assert tools[0].input_schema["required"] == ["source"]
+    assert {"out", "force"} <= set(tools[0].input_schema["properties"])
     assert "minutes" in tools[0].description
     assert "absolute" in tools[0].description
+    assert "one at a time" in tools[0].description
+    assert "retry" in tools[0].description
 
 
-def test_transcribing_a_local_file_returns_the_transcript_path(
-    has_ffmpeg, tmp_path, monkeypatch, audio
-):
-    fake_whisper(monkeypatch, lambda path, **options: RESULT)
-    out = tmp_path / "out"
-    result = call("transcribe", {"source": str(audio), "model": "tiny", "out": str(out)})
+def test_the_result_line_gives_the_export_path():
+    result = call("transcribe", {"source": "ok"})
     assert not result.is_error
-    path = Path(result.content[0].text)
-    assert path.parent == out
-    assert path.name.startswith("call-") and path.suffix == ".txt"
-    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
+    assert result.content[0].text == "/exports/done.txt"
 
 
-def test_out_defaults_to_transcripts_in_the_working_folder(
-    has_ffmpeg, tmp_path, monkeypatch, audio
-):
-    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+def test_progress_lines_before_the_result_are_skipped():
+    result = call("transcribe", {"source": "progress"})
+    assert result.content[0].text == "/exports/done.txt"
+
+
+def test_an_error_result_is_a_tool_error_with_the_message():
+    result = call("transcribe", {"source": "error"})
+    assert result.is_error
+    assert "Whisper needs the Metal GPU" in result.content[0].text
+
+
+def test_the_child_gets_every_option_and_an_absolute_out(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    result = call("transcribe", {"source": str(audio), "model": "tiny"})
-    path = Path(result.content[0].text)
-    assert path.parent == tmp_path / "transcripts"
-    assert path.exists()
+    arguments = {"source": "options", "model": "tiny", "language": "ru", "item": 3}
+    arguments |= {"browser": "firefox", "force": True}
+    seen = json.loads(call("transcribe", arguments).content[0].text)
+    assert seen == {
+        "source": "options",
+        "out": str(tmp_path / "transcripts"),
+        "model": "tiny",
+        "language": "ru",
+        "item": 3,
+        "browser": "firefox",
+        "force": True,
+    }
 
 
-def test_a_source_error_is_a_tool_error_with_the_message(has_ffmpeg, tmp_path):
-    result = call("transcribe", {"source": "nope", "out": str(tmp_path)})
+def test_a_child_that_dies_without_a_result_gives_its_exit_code_and_last_20_log_lines():
+    result = call("transcribe", {"source": "crash"})
+    text = result.content[0].text
     assert result.is_error
-    assert "Not an existing file or an http(s) URL: nope" in result.content[0].text
+    assert "exit code 3" in text
+    assert "log line 24" in text and "log line 5" in text
+    assert "log line 4" not in text
 
 
-def test_a_missing_metal_device_is_a_tool_error_mentioning_metal(
-    has_ffmpeg, tmp_path, monkeypatch, audio
-):
-    fail_import(monkeypatch, "[metal::load_device] No Metal device available.")
-    result = call("transcribe", {"source": str(audio), "out": str(tmp_path / "out")})
-    assert result.is_error
-    assert "Metal" in result.content[0].text
-
-
-def test_an_unknown_model_is_a_tool_error_naming_the_models(has_ffmpeg, tmp_path, audio):
-    result = call("transcribe", {"source": str(audio), "model": "huge", "out": str(tmp_path)})
+def test_an_unknown_model_is_a_tool_error_naming_the_models():
+    result = call("transcribe", {"source": "ok", "model": "huge"})
     assert result.is_error
     assert all(name in result.content[0].text for name in transcribe.MODELS)
 
 
-def test_the_first_line_on_stdout_is_json_rpc():
-    request = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "test", "version": "0"},
+@pytest.mark.parametrize("mode", ["wait", "ignore"])
+def test_a_cancelled_call_kills_the_child_and_its_group(tmp_path, mode):
+    pids = []
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(client.call_tool, "transcribe", {"source": mode, "out": str(tmp_path)})
+            await anyio.sleep(0.1)
+            # The server still answers while the Run is going.
+            assert (await client.list_tools()).tools
+            pids.extend(await anyio.to_thread.run_sync(read_pids, tmp_path))
+            tg.cancel_scope.cancel()
+
+    anyio.run(go)
+    assert wait_until(lambda: not any(alive(pid) for pid in pids))
+
+
+def serve_with_stub(tmp_path):
+    code = textwrap.dedent(
+        f"""
+        import sys
+        from media_transcribe import mcp_server
+        mcp_server.CHILD_COMMAND = [sys.executable, {str(STUB)!r}]
+        mcp_server.main()
+        """
+    )
+    return subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+
+
+def send(process, message):
+    process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    process.stdin.flush()
+
+
+def handshake(process):
+    send(
+        process,
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
         },
-    }
+    )
+    reply = json.loads(process.stdout.readline())
+    send(process, {"method": "notifications/initialized"})
+    return reply
+
+
+def test_the_first_line_on_stdout_is_json_rpc(tmp_path):
+    process = serve_with_stub(tmp_path)
+    try:
+        reply = handshake(process)
+    finally:
+        process.kill()
+        process.wait()
+    assert reply["jsonrpc"] == "2.0" and reply["id"] == 1
+    assert "serverInfo" in reply["result"]
+
+
+def test_killing_the_server_during_a_run_leaves_no_child(tmp_path):
+    process = serve_with_stub(tmp_path)
+    try:
+        handshake(process)
+        arguments = {"source": "ignore", "out": str(tmp_path)}
+        send(
+            process,
+            {
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "transcribe", "arguments": arguments},
+            },
+        )
+        pids = read_pids(tmp_path)
+        assert all(alive(pid) for pid in pids)
+    finally:
+        process.kill()
+        process.wait()
+    assert wait_until(lambda: not any(alive(pid) for pid in pids))
+
+
+def test_the_server_process_does_not_import_whisper():
+    code = (
+        "import sys; from media_transcribe import mcp_server; "
+        "sys.exit('mlx_whisper' in sys.modules or 'mlx' in sys.modules)"
+    )
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+def test_a_real_server_runs_a_real_child_pipeline_on_a_local_file(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ffmpeg").write_text("#!/bin/sh\n")
+    (bin_dir / "ffmpeg").chmod(0o755)
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["PYTHONPATH"] = str(FAKE_WHISPER)
     process = subprocess.Popen(
         [str(Path(sys.executable).parent / "media-transcribe-mcp")],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        env=env,
     )
     try:
-        process.stdin.write(json.dumps(request) + "\n")
-        process.stdin.flush()
+        handshake(process)
+        arguments = {"source": str(audio), "model": "tiny", "out": str(tmp_path / "out")}
+        send(
+            process,
+            {
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "transcribe", "arguments": arguments},
+            },
+        )
         reply = json.loads(process.stdout.readline())
     finally:
         process.kill()
         process.wait()
-    assert reply["jsonrpc"] == "2.0"
-    assert reply["id"] == 1
-    assert "serverInfo" in reply["result"]
-
-
-def test_concurrent_calls_without_metal_import_mlx_once(has_ffmpeg, tmp_path, monkeypatch):
-    audio = tmp_path / "a.mp3"
-    audio.write_bytes(b"x")
-    asked = []
-
-    class Finder(importlib.abc.MetaPathFinder):
-        def find_spec(self, name, path=None, target=None):
-            if name == "mlx_whisper":
-                asked.append(name)
-                time.sleep(0.3)
-                raise ImportError("[metal::load_device] No Metal device available.")
-
-    monkeypatch.delitem(sys.modules, "mlx_whisper", raising=False)
-    monkeypatch.setattr(sys, "meta_path", [Finder(), *sys.meta_path])
-    results = []
-
-    async def go():
-        async with Client(mcp_server.server) as client:
-
-            async def one(i):
-                arguments = {"source": str(audio), "out": str(tmp_path / f"o{i}")}
-                results.append(await client.call_tool("transcribe", arguments))
-
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(one, 1)
-                tg.start_soon(one, 2)
-
-    anyio.run(go)
-    assert all(r.is_error for r in results)
-    assert asked == ["mlx_whisper"]
-
-
-def test_runs_go_one_at_a_time(tmp_path, monkeypatch):
-    events = []
-
-    def slow(*args, **kwargs):
-        events.append("start")
-        time.sleep(0.2)
-        events.append("end")
-        return tmp_path / "t.txt"
-
-    monkeypatch.setattr(pipeline, "run", slow)
-
-    async def go():
-        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
-            for _ in range(2):
-                tg.start_soon(client.call_tool, "transcribe", {"source": "s", "out": str(tmp_path)})
-
-    anyio.run(go)
-    assert events == ["start", "end", "start", "end"]
-
-
-def test_the_server_answers_while_a_run_is_in_progress(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "run", lambda *a, **kw: (time.sleep(1), tmp_path / "t.txt")[1])
-    elapsed = []
-
-    async def go():
-        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
-            start = time.monotonic()
-            tg.start_soon(client.call_tool, "transcribe", {"source": "s", "out": str(tmp_path)})
-            await anyio.sleep(0.1)
-            await client.list_tools()
-            elapsed.append(time.monotonic() - start)
-
-    anyio.run(go)
-    assert elapsed[0] < 0.5
-
-
-def test_the_tool_passes_language_item_and_browser(tmp_path, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(
-        pipeline, "run", lambda source, out, **kw: seen.update(kw) or tmp_path / "t.txt"
-    )
-
-    async def go():
-        async with Client(mcp_server.server) as client:
-            return await client.call_tool(
-                "transcribe",
-                {
-                    "source": "s",
-                    "language": "ru",
-                    "item": 3,
-                    "browser": "firefox",
-                    "out": str(tmp_path),
-                },
-            )
-
-    assert not anyio.run(go).is_error
-    assert seen == {"model": "turbo", "language": "ru", "browser": "firefox", "item": 3}
-
-
-def test_the_tool_description_says_runs_queue_and_a_retry_does_not_stop_one():
-    description = call(None, None).tools[0].description
-    assert "one at a time" in description
-    assert "retry" in description
+    assert not reply["result"].get("isError")
+    path = Path(reply["result"]["content"][0]["text"])
+    assert path.parent == tmp_path / "out"
+    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"

@@ -39,7 +39,7 @@ include_external_packages = true
 name = "cli and mcp_server on top, then pipeline, then the workers, then the value types"
 type = "layers"
 layers = [
-    "media_transcribe.cli | media_transcribe.mcp_server",
+    "media_transcribe.cli | media_transcribe.mcp_server | media_transcribe.child",
     "media_transcribe.pipeline",
     "media_transcribe.sources | media_transcribe.transcribe | media_transcribe.library | media_transcribe.export",
     "media_transcribe.transcript | media_transcribe.errors",
@@ -52,6 +52,7 @@ source_modules = [
     "media_transcribe.cli",
     "media_transcribe.pipeline",
     "media_transcribe.mcp_server",
+    "media_transcribe.child",
     "media_transcribe.transcribe",
     "media_transcribe.library",
     "media_transcribe.export",
