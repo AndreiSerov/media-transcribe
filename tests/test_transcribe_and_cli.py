@@ -194,12 +194,13 @@ def test_main_shows_no_bar_for_a_reused_transcript(has_ffmpeg, tmp_path, monkeyp
 def test_installed_mlx_whisper_still_has_the_progress_bar_hook_point():
     # transcribe.run swaps the `tqdm` name inside mlx_whisper.transcribe. Fail loudly if an
     # upgrade moves the bar, so progress doesn't silently go back to start and end only.
-    import importlib
-    import inspect
+    # Read as text: importing mlx_whisper.transcribe loads mlx.core, which needs Metal.
+    import importlib.util
 
-    module = importlib.import_module("mlx_whisper.transcribe")
-    source = inspect.getsource(module)
-    assert hasattr(module, "tqdm")
+    spec = importlib.util.find_spec("mlx_whisper")
+    assert spec is not None and spec.origin
+    source = Path(spec.origin).with_name("transcribe.py").read_text(encoding="utf-8")
+    assert "import tqdm\n" in source
     assert "tqdm.tqdm(" in source
     assert "total=content_frames" in source
     assert "pbar.update(" in source
@@ -236,3 +237,84 @@ def test_run_forwards_whisper_bar_fractions_and_prints_nothing_itself(
     assert "frames" not in err
     assert seen_class[0] is not real_tqdm.tqdm
     assert module.tqdm is real_tqdm  # restored
+
+
+def test_unknown_size_download_keeps_one_line(capsys):
+    bar = cli.Bar()
+    for _ in range(51):
+        bar("download", None)
+    assert capsys.readouterr().err.count("\n") <= 2
+
+
+def test_estimate_undershoot_keeps_one_line(capsys):
+    bar = cli.Bar()
+    for _ in range(50):
+        bar("download", 1.0)
+    assert capsys.readouterr().err.count("\n") <= 2
+
+
+def test_bar_draws_one_finished_line_per_stage(capsys):
+    bar = cli.Bar()
+    for fraction in (None, 0.5, 1.0, 1.0):
+        bar("download", fraction)
+    assert capsys.readouterr().err.count("100%") == 1
+
+
+def test_bar_does_not_redraw_an_unchanged_line(capsys):
+    bar = cli.Bar()
+    for _ in range(5):
+        bar("download", 0.5)
+    assert capsys.readouterr().err.count("50%") == 1
+
+
+def test_main_ends_the_bar_line_when_the_run_is_interrupted(monkeypatch, capsys):
+    def interrupted(source, out, **options):
+        options["progress"]("download", 0.5)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.pipeline, "run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["x.mp3"])
+    assert capsys.readouterr().err.endswith("\n")
+
+
+def test_cli_shows_whisper_fractions(has_ffmpeg, tmp_path, monkeypatch, capsys):
+    import sys
+    import types
+
+    import tqdm as real_tqdm
+
+    def whisper(path, **options):
+        with module.tqdm.tqdm(total=200, unit="frames", disable=False) as pbar:
+            pbar.update(100)
+            pbar.update(100)
+        return RESULT
+
+    module = types.SimpleNamespace(tqdm=real_tqdm)
+    monkeypatch.setitem(sys.modules, "mlx_whisper.transcribe", module)
+    fake_whisper(monkeypatch, whisper)
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"x")
+    assert cli.main([str(audio), "-o", str(tmp_path)]) == 0
+    assert "transcribe [############------------]  50%" in capsys.readouterr().err
+
+
+def test_swap_and_hf_restored_when_whisper_raises(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    import tqdm as real_tqdm
+    from huggingface_hub.utils import are_progress_bars_disabled
+
+    module = types.SimpleNamespace(tqdm=real_tqdm)
+    monkeypatch.setitem(sys.modules, "mlx_whisper.transcribe", module)
+
+    def boom(path, **options):
+        assert are_progress_bars_disabled()
+        raise RuntimeError("boom")
+
+    fake_whisper(monkeypatch, boom)
+    with pytest.raises(RuntimeError):
+        transcribe.run(tmp_path / "a.mp3", model="tiny", language=None)
+    assert module.tqdm is real_tqdm
+    assert not are_progress_bars_disabled()

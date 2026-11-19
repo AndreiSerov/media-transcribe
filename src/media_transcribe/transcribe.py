@@ -58,10 +58,10 @@ def run(
     return Transcript(segments, result["language"], model)
 
 
-def _forwarding_bar(progress: Callable[[float], None] | None) -> type:
+def _forwarding_tqdm(progress: Callable[[float], None] | None) -> type:
     """A stand-in for tqdm.tqdm that draws nothing and reports frames done over total."""
 
-    class Bar:
+    class _ForwardingTqdm:
         def __init__(self, *args: object, total: int | None = None, **kwargs: object) -> None:
             self.total = total
             self.done = 0
@@ -80,7 +80,7 @@ def _forwarding_bar(progress: Callable[[float], None] | None) -> type:
         def close(self) -> None:
             return None
 
-    return Bar
+    return _ForwardingTqdm
 
 
 @contextlib.contextmanager
@@ -90,6 +90,9 @@ def _quiet_bars(progress: Callable[[float], None] | None) -> Iterator[None]:
     mlx-whisper has no progress option: its module calls `tqdm.tqdm(total=frames)` and
     `pbar.update(n)`, so the `tqdm` name in that module is swapped for the run. A test checks
     that the hook point still exists. Hugging Face bars go off through its documented switch.
+
+    The swap changes a module attribute, so it isn't thread-safe. That is fine: a Run is
+    serialised by the Run lock and the MCP server runs each Run in its own child process.
     """
     from huggingface_hub.utils import (
         are_progress_bars_disabled,
@@ -102,7 +105,7 @@ def _quiet_bars(progress: Callable[[float], None] | None) -> Iterator[None]:
     hf_were_off = are_progress_bars_disabled()
     disable_progress_bars()
     if module is not None:
-        module.tqdm = types.SimpleNamespace(tqdm=_forwarding_bar(progress))
+        module.tqdm = types.SimpleNamespace(tqdm=_forwarding_tqdm(progress))
     try:
         yield
     finally:

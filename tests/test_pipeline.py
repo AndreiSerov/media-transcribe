@@ -408,7 +408,20 @@ def test_progress_callback_gets_download_fractions_then_one_transcribe_stage(
         {"status": "downloading", "downloaded_bytes": 100},
         {"status": "finished", "downloaded_bytes": 200, "total_bytes": 200},
     ]
-    counting_whisper(monkeypatch)
+    import sys
+    import types
+
+    import tqdm as real_tqdm
+
+    def whisper(path, **options):
+        with module.tqdm.tqdm(total=200, unit="frames", disable=False) as pbar:
+            pbar.update(50)
+            pbar.update(150)
+        return RESULT
+
+    module = types.SimpleNamespace(tqdm=real_tqdm)
+    monkeypatch.setitem(sys.modules, "mlx_whisper.transcribe", module)
+    fake_whisper(monkeypatch, whisper)
     events = []
     pipeline.run(WATCH, tmp_path, progress=lambda stage, fraction: events.append((stage, fraction)))
     assert events == [
@@ -418,6 +431,7 @@ def test_progress_callback_gets_download_fractions_then_one_transcribe_stage(
         ("download", None),
         ("download", 1.0),
         ("transcribe", None),
+        ("transcribe", 0.25),
         ("transcribe", 1.0),
     ]
 
