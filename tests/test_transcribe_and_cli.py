@@ -127,7 +127,7 @@ def test_main_prints_only_the_export_path_to_stdout(has_ffmpeg, tmp_path, monkey
     assert calls == [(str(audio.resolve()), transcribe.MODELS["tiny"], "ru")]
 
 
-def test_main_reports_a_source_error_and_exits_non_zero(tmp_path, monkeypatch, capsys):
+def test_main_reports_a_source_error_and_exits_non_zero(has_ffmpeg, tmp_path, monkeypatch, capsys):
     def denied(*args):
         raise sources.SourceError("needs a subscription")
 
