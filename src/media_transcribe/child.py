@@ -1,6 +1,6 @@
 """Child-process entry: run one Pipeline Run for the MCP server.
 
-`python -m media_transcribe.child '<json options>'`. Stdout is JSON Lines: progress events (ticket 12), then exactly one result line, `{"ok": true, "path": ...}` or `{"ok": false, "error": ...}`
+`python -m media_transcribe.child '<json options>'`. Stdout is JSON Lines: progress events (`{"progress": {"stage", "fraction"}}`), then exactly one result line, `{"ok": true, "path": ...}` or `{"ok": false, "error": ...}`
 for a UserError. Stderr is a log. The process exits when its stdin reaches EOF, which is how it
 learns the MCP server died.
 """
@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -26,6 +27,33 @@ def _exit_on_stdin_eof() -> None:
     os._exit(1)
 
 
+_PROGRESS_INTERVAL = (
+    0.5  # seconds between two events of one stage, so a fast hook can't flood the pipe
+)
+
+
+def _progress_writer(write):
+    """A pipeline progress callback that writes throttled events with `write`.
+
+    The start and the end of a stage always go through; the fractions between at most every
+    _PROGRESS_INTERVAL per stage.
+    """
+    last: dict[str, float] = {}
+
+    def report(stage: str, fraction: float | None) -> None:
+        now = time.monotonic()
+        if (
+            fraction is not None
+            and fraction < 1.0
+            and now - last.get(stage, -1e9) < _PROGRESS_INTERVAL
+        ):
+            return
+        last[stage] = now
+        write({"progress": {"stage": stage, "fraction": fraction}})
+
+    return report
+
+
 def main(argv: list[str]) -> int:
     options = json.loads(argv[1])
     # The result line owns the original stdout. Fd 1 itself now points at the log, so C code and
@@ -34,6 +62,12 @@ def main(argv: list[str]) -> int:
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     threading.Thread(target=_exit_on_stdin_eof, daemon=True).start()
+    result = os.fdopen(result_fd, "wb")
+
+    def write(line: dict) -> None:
+        result.write((json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+        result.flush()
+
     try:
         path = pipeline.run(
             options["source"],
@@ -43,12 +77,13 @@ def main(argv: list[str]) -> int:
             browser=options["browser"],
             item=options["item"],
             force=options["force"],
+            progress=_progress_writer(write),
         )
         line = {"ok": True, "path": str(path.resolve())}
     except UserError as error:
         line = {"ok": False, "error": str(error)}
-    with os.fdopen(result_fd, "wb") as result:
-        result.write((json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+    write(line)
+    result.close()
     return 0
 
 

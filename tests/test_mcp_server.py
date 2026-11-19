@@ -391,3 +391,54 @@ def test_a_call_returns_while_another_run_is_in_progress(tmp_path):
 
     anyio.run(go)
     assert results[0].content[0].text == "/exports/done.txt"
+
+
+async def collect_progress(client, arguments, into):
+    async def on_progress(progress, total, message):
+        into.append((progress, total, message))
+
+    return await client.call_tool("transcribe", arguments, progress_callback=on_progress)
+
+
+def test_a_progress_token_gets_increasing_notifications_for_the_download_then_whisper():
+    seen = []
+
+    async def go():
+        async with Client(mcp_server.server) as client:
+            return await collect_progress(client, {"source": "progress"}, seen)
+
+    result = anyio.run(go)
+    assert result.content[0].text == "/exports/done.txt"
+    values = [progress for progress, _, _ in seen]
+    assert values == sorted(set(values)) and len(values) >= 4
+    assert all(0 <= value <= 1 for value in values) and values[-1] == 1.0
+    messages = [message for _, _, message in seen]
+    assert "download" in messages[0]
+    assert "transcribe" in messages[-1]
+    first_transcribe = next(i for i, m in enumerate(messages) if "transcribe" in m)
+    assert all("download" in m for m in messages[:first_transcribe])
+
+
+def test_without_a_progress_token_the_result_is_the_same_and_nothing_is_sent():
+    result = call("transcribe", {"source": "progress"})
+    assert not result.is_error
+    assert result.content[0].text == "/exports/done.txt"
+
+
+def test_calls_joined_to_one_run_each_get_progress_on_their_own_token(tmp_path):
+    first, second = [], []
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            arguments = {"source": "progressslow", "out": str(tmp_path)}
+            tg.start_soon(lambda: collect_progress(client, arguments, first))
+            await anyio.to_thread.run_sync(wait_until, lambda: starts(tmp_path))
+            tg.start_soon(lambda: collect_progress(client, arguments, second))
+            await anyio.sleep(0.3)
+            (tmp_path / "release").touch()
+
+    anyio.run(go)
+    assert len(starts(tmp_path)) == 1
+    assert len(first) == 2  # its event before the join, and the one after
+    assert len(second) == 1  # only the one after
+    assert second[0][0] == first[-1][0]

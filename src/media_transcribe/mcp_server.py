@@ -9,6 +9,7 @@ import asyncio
 import collections
 import dataclasses
 import json
+import math
 import os
 import re
 import signal
@@ -18,7 +19,7 @@ from collections.abc import Callable
 
 import anyio
 import anyio.abc
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from media_transcribe import transcribe
@@ -39,7 +40,9 @@ _STDERR_LINES = 20
         "a retry joins an earlier run for the same Source instead of starting another. The Export lands in `out`, which defaults to a "
         "`transcripts` folder in the MCP server's working folder; pass an absolute `out` "
         "inside your workspace if you need to read the files there. `force` transcribes "
-        "again even when the Library already holds the Transcript."
+        "again even when the Library already holds the Transcript. With a progress token the "
+        "call reports progress from 0 to 1 and a message naming the stage: the download "
+        "(a URL only) covers 0 to 0.3 and Whisper 0.3 to 1."
     ),
 )
 async def transcribe_source(
@@ -50,6 +53,7 @@ async def transcribe_source(
     browser: str | None = None,
     out: str | None = None,
     force: bool = False,
+    ctx: Context | None = None,
 ) -> str:
     if model not in transcribe.MODELS:
         raise ToolError(f"Unknown model {model!r}; choose one of {', '.join(transcribe.MODELS)}")
@@ -63,7 +67,7 @@ async def transcribe_source(
         "force": force,
     }
     key = (source, model, language, item, options["out"])
-    return await _join_or_start(key, options)
+    return await _join_or_start(key, options, ctx)
 
 
 @dataclasses.dataclass(eq=False)
@@ -91,14 +95,46 @@ class _Run:
 _runs: dict[tuple, _Run] = {}
 
 
-async def _join_or_start(key: tuple, options: dict) -> str:
+# Where each stage sits on the 0..1 scale of a progress notification. Whisper is the long part;
+# a local file has no download, so its scale starts at the end of that stage's share.
+_STAGE_RANGE = {"download": (0.0, 0.3), "transcribe": (0.3, 1.0)}
+
+
+def _notification(event: dict) -> tuple[float, str] | None:
+    """The progress value and message for a child's progress event, None if it isn't one."""
+    detail = event.get("progress")
+    if not isinstance(detail, dict) or detail.get("stage") not in _STAGE_RANGE:
+        return None
+    stage, fraction = detail["stage"], detail.get("fraction")
+    low, high = _STAGE_RANGE[stage]
+    if not isinstance(fraction, int | float):
+        return low, f"{stage} started"
+    fraction = min(max(float(fraction), 0.0), 1.0)
+    return low + (high - low) * fraction, f"{stage} {fraction:.0%}"
+
+
+async def _forward_progress(events: anyio.abc.ObjectReceiveStream, ctx: Context) -> None:
+    sent = -1.0
+    async for event in events:
+        notification = _notification(event)
+        # A client may drop a value that doesn't grow, and a joined call can see a repeat.
+        if notification is None or notification[0] <= sent:
+            continue
+        sent = notification[0]
+        try:
+            await ctx.report_progress(sent, 1.0, notification[1])
+        except Exception:  # noqa: BLE001 - progress is a courtesy; a broken one must not fail the Run
+            return
+
+
+async def _join_or_start(key: tuple, options: dict, ctx: Context | None = None) -> str:
     run = _runs.get(key)
     if run is None:
         run = _runs[key] = _Run(key)
         run.task = asyncio.create_task(_drive(run, options))
     run.waiters += 1
     try:
-        await run.done.wait()
+        await _wait(run, ctx)
     finally:
         run.waiters -= 1
         if run.waiters == 0 and not run.done.is_set():
@@ -114,6 +150,27 @@ async def _join_or_start(key: tuple, options: dict) -> str:
         raise run.error
     assert run.path is not None
     return run.path
+
+
+async def _wait(run: _Run, ctx: Context | None) -> None:
+    """Wait for the Run, passing its progress events to this call's client as notifications."""
+    if ctx is None:
+        await run.done.wait()
+        return
+    send, receive = anyio.create_memory_object_stream[dict](math.inf)
+    run.listeners.append(send.send_nowait)
+    try:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_forward_progress, receive, ctx)
+            try:
+                await run.done.wait()
+            finally:
+                run.listeners.remove(send.send_nowait)
+                # Closing ends the forwarder after it has sent what is queued, which is
+                # before the result goes out.
+                send.close()
+    finally:
+        receive.close()
 
 
 async def _drive(run: _Run, options: dict) -> None:

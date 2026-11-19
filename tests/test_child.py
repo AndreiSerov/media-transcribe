@@ -52,15 +52,16 @@ def json_lines(text):
     return [json.loads(line) for line in text.splitlines()]
 
 
-def test_a_run_prints_one_result_line_with_the_export_path(child_env, tmp_path):
+def test_a_run_ends_with_one_result_line_with_the_export_path(child_env, tmp_path):
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
     stdout, stderr = finish(child)
     assert child.returncode == 0
     lines = json_lines(stdout)
-    assert len(lines) == 1 and lines[0]["ok"] is True
-    assert Path(lines[0]["path"]).read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
+    results = [line for line in lines if "ok" in line]
+    assert results == lines[-1:] and results[0]["ok"] is True
+    assert Path(results[0]["path"]).read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
     assert "Transcribing with tiny" in stderr
 
 
@@ -96,7 +97,7 @@ def test_an_unexpected_error_exits_1_with_its_traceback(child_env, tmp_path):
     audio.write_bytes(b"x")
     child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
     stdout, stderr = finish(child)
-    assert stdout == ""
+    assert all("ok" not in line for line in json_lines(stdout))  # no result line
     assert child.returncode == 1
     assert "RuntimeError: mlx crashed" in stderr
     assert "Fatal Python error" not in stderr
@@ -116,7 +117,7 @@ def test_output_on_fd_1_without_a_newline_does_not_swallow_the_result_line(child
     audio.write_bytes(b"x")
     child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
     stdout, stderr = finish(child)
-    assert [line["ok"] for line in json_lines(stdout)] == [True]
+    assert [line["ok"] for line in json_lines(stdout) if "ok" in line] == [True]
     assert "frame= 10" in stderr
 
 
@@ -127,3 +128,20 @@ def test_the_result_line_survives_a_non_utf8_locale(child_env, tmp_path):
     assert json_lines(stdout) == [
         {"ok": False, "error": "Not an existing file or an http(s) URL: нет"}
     ]
+
+
+def test_progress_events_come_before_the_result_and_a_fast_bar_is_throttled(child_env, tmp_path):
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    child_env["FAKE_WHISPER_BAR"] = "5000"
+    child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
+    stdout, _ = finish(child)
+    lines = json_lines(stdout)
+    assert lines[-1]["ok"] is True
+    events = [line["progress"] for line in lines[:-1]]
+    assert all(set(event) == {"stage", "fraction"} for event in events)
+    transcribe = [event["fraction"] for event in events if event["stage"] == "transcribe"]
+    assert transcribe[0] is None and transcribe[-1] == 1.0
+    assert len(transcribe) < 20  # 5000 updates in a fraction of a second
+    middle = [f for f in transcribe[1:] if f is not None]
+    assert middle == sorted(middle)

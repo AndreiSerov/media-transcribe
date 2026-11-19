@@ -1,6 +1,7 @@
 """A stand-in for the child-process entry. The `source` option picks what it does.
 
-ok, error, progress: print the lines a real child would. crash: log 25 lines and die with
+ok, error, progress: print the lines a real child would (progress: a download then Whisper).
+progressslow: one progress event, then as slow. crash: log 25 lines and die with
 exit code 3, no result. wait: record the pids of itself and a grandchild in `out`/pids, then wait
 for the result like a long Run, with the real stdin watcher. slow: append its pid to `out`/starts,
 then return the result once `out`/release exists. ignore: as wait, but ignores
@@ -30,7 +31,15 @@ if mode == "ok":
 elif mode == "error":
     say(ok=False, error="Whisper needs the Metal GPU")
 elif mode == "progress":
-    say(progress=0.5)
+    for stage, fraction in [
+        ("download", None),
+        ("download", 0.5),
+        ("download", 1.0),
+        ("transcribe", None),
+        ("transcribe", 0.25),
+        ("transcribe", 1.0),
+    ]:
+        say(progress={"stage": stage, "fraction": fraction})
     say(ok=True, path="/exports/done.txt")
 elif mode == "options":
     say(ok=True, path=json.dumps(options, sort_keys=True))
@@ -45,13 +54,17 @@ elif mode == "bigline":
     sys.stderr.write("x" * 5_000_000)
     sys.stderr.flush()
     sys.exit(2)
-elif mode == "slow":
+elif mode in ("slow", "progressslow"):
     out = Path(options["out"])
     out.mkdir(parents=True, exist_ok=True)
     with (out / "starts").open("a") as starts:
         starts.write(f"{os.getpid()}\n")
+    if mode == "progressslow":
+        say(progress={"stage": "download", "fraction": 0.5})
     while not (out / "release").exists():
         time.sleep(0.02)
+    if mode == "progressslow":
+        say(progress={"stage": "transcribe", "fraction": 1.0})
     say(ok=True, path="/exports/slow.txt")
 else:
     grandchild = subprocess.Popen(["sleep", "300"])
