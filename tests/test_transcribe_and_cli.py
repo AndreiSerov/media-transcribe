@@ -3,7 +3,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from support import RESULT, fail_import, fake_whisper
+from support import RESULT, fail_import, fake_whisper, load
 
 from media_transcribe import cli, sources, transcribe
 from media_transcribe.errors import UserError
@@ -161,3 +161,31 @@ def test_main_reuses_a_stored_transcript_and_force_runs_whisper_again(
     assert len(calls) == 1
     cli.main([*args, "--force"])
     assert len(calls) == 2
+
+
+def test_main_draws_one_progress_bar_on_stderr_and_keeps_stdout_clean(
+    has_ffmpeg, tmp_path, monkeypatch, capsys, ytdlp
+):
+    ytdlp.result = load("youtube-video.json")
+    ytdlp.progress = [{"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100}]
+    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+    assert cli.main(["https://www.youtube.com/watch?v=nBVuemyrMgE", "-o", str(tmp_path)]) == 0
+    out, err = capsys.readouterr()
+    assert out.strip().endswith(".txt")
+    assert "\r" not in out
+    assert "download" in err
+    assert "50%" in err
+    assert "transcribe" in err
+    assert "100%" in err
+
+
+def test_main_shows_no_bar_for_a_reused_transcript(has_ffmpeg, tmp_path, monkeypatch, capsys):
+    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"x")
+    cli.main([str(audio), "-o", str(tmp_path)])
+    capsys.readouterr()
+    cli.main([str(audio), "-o", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert "%" not in err
+    assert "\r" not in err

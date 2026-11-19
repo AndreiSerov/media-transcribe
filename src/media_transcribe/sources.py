@@ -3,6 +3,7 @@
 import hashlib
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -137,8 +138,15 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
     )
 
 
-def fetch(resolved: ResolvedSource, folder: Path) -> Media:
-    """Get the Media of a resolved Source: a URL is downloaded into folder, a file stays put."""
+def fetch(
+    resolved: ResolvedSource,
+    folder: Path,
+    progress: Callable[[float | None], None] | None = None,
+) -> Media:
+    """Get the Media of a resolved Source: a URL is downloaded into folder, a file stays put.
+
+    progress gets the fraction done (None when yt-dlp can't tell the size) as the download runs.
+    """
     if isinstance(resolved, ResolvedFile):
         return Media(resolved.path, resolved.title)
     try:
@@ -147,11 +155,24 @@ def fetch(resolved: ResolvedSource, folder: Path) -> Media:
         # Downloads the entry resolve saw, not a fresh extraction of the link. yt-dlp skips a
         # finished file and resumes a partial one, so reruns stay cheap.
         options = _build_options(resolved.browser, resolved.item, str(folder / "source.%(ext)s"))
+        if progress is not None:
+            options["progress_hooks"] = [_hook(progress)]
         with YoutubeDL(options) as ydl:
             ydl.process_ie_result(resolved.entry, download=True)
     except DownloadError as error:
         raise SourceError(_explain(error, resolved.browser)) from error
     return Media(_downloaded_file(folder), resolved.title)
+
+
+def _hook(progress: Callable[[float | None], None]) -> Callable[[dict], None]:
+    def hook(update: dict) -> None:
+        # "finished" is per file (video and audio come apart), so only the caller knows the end.
+        if update.get("status") == "downloading":
+            total = update.get("total_bytes") or update.get("total_bytes_estimate")
+            done = update.get("downloaded_bytes")
+            progress(min(done / total, 1.0) if total and done is not None else None)
+
+    return hook
 
 
 def _hash_file(path: Path) -> str:

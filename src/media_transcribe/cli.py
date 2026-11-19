@@ -34,8 +34,36 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+class Bar:
+    """One progress line on stderr, redrawn in place. Each stage ends its line at 100%."""
+
+    WIDTH = 24
+
+    def __init__(self) -> None:
+        self.open = False
+
+    def __call__(self, stage: str, fraction: float | None) -> None:
+        if fraction is None:
+            line = f"{stage} ..."
+        else:
+            filled = int(fraction * self.WIDTH)
+            bar = "#" * filled + "-" * (self.WIDTH - filled)
+            line = f"{stage} [{bar}] {int(fraction * 100):3d}%"
+        # A stage that has only started gets its own line, so messages that follow don't land on it.
+        finished = fraction is None or fraction == 1.0
+        print(f"\r{line}", end="\n" if finished else "", file=sys.stderr, flush=True)
+        self.open = not finished
+
+    def close(self) -> None:
+        """End an unfinished line, so a message that follows starts on its own line."""
+        if self.open:
+            print(file=sys.stderr)
+            self.open = False
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    bar = Bar()
     try:
         path = pipeline.run(
             args.source,
@@ -46,8 +74,10 @@ def main(argv: list[str] | None = None) -> int:
             item=args.item,
             with_json=args.json,
             force=args.force,
+            progress=bar,
         )
     except UserError as error:
+        bar.close()
         print(error, file=sys.stderr)
         return 1
     print(path)

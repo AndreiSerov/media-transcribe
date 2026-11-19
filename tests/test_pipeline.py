@@ -396,3 +396,40 @@ def test_after_a_re_resolve_the_lookup_uses_the_new_key(
     assert "error" not in box, box
     assert counting == []
     assert box["path"].read_text(encoding="utf-8") == "[00:00:00] Готово\n"
+
+
+def test_progress_callback_gets_download_fractions_then_one_transcribe_stage(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp
+):
+    ytdlp.result = load("youtube-video.json")
+    ytdlp.progress = [
+        {"status": "downloading", "downloaded_bytes": 50, "total_bytes": 200},
+        {"status": "downloading", "downloaded_bytes": 100, "total_bytes_estimate": 200.0},
+        {"status": "downloading", "downloaded_bytes": 100},
+        {"status": "finished", "downloaded_bytes": 200, "total_bytes": 200},
+    ]
+    counting_whisper(monkeypatch)
+    events = []
+    pipeline.run(WATCH, tmp_path, progress=lambda stage, fraction: events.append((stage, fraction)))
+    assert events == [
+        ("download", None),
+        ("download", 0.25),
+        ("download", 0.5),
+        ("download", None),
+        ("download", 1.0),
+        ("transcribe", None),
+        ("transcribe", 1.0),
+    ]
+
+
+def test_progress_callback_skips_download_for_a_local_file_and_everything_when_reused(
+    has_ffmpeg, tmp_path, monkeypatch
+):
+    counting_whisper(monkeypatch)
+    audio = local(tmp_path)
+    events = []
+    pipeline.run(str(audio), tmp_path, progress=lambda *event: events.append(event))
+    assert events == [("transcribe", None), ("transcribe", 1.0)]
+    events.clear()
+    pipeline.run(str(audio), tmp_path, progress=lambda *event: events.append(event))
+    assert events == []

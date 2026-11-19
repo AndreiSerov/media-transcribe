@@ -25,6 +25,8 @@ def ytdlp(monkeypatch):
         partial: ClassVar[bool] = False
         extractions: ClassVar[list[bool]] = []  # the `download` flag of each extract_info
         processed: ClassVar[list[dict]] = []  # the entries given to process_ie_result
+        # Dicts handed to the progress hooks during a download, shaped like yt-dlp's own.
+        progress: ClassVar[list[dict]] = []
 
         def __init__(self, options):
             self.options = options
@@ -47,6 +49,9 @@ def ytdlp(monkeypatch):
             Fake.processed.append(entry)
             if Fake.error:
                 raise Fake.error
+            for update in Fake.progress:
+                for hook in self.options.get("progress_hooks", []):
+                    hook(dict(update))
             template = self.options["outtmpl"]["default"]
             finished = Path(template.replace("%(ext)s", "m4a"))
             finished.write_bytes(b"x")
@@ -60,6 +65,7 @@ def ytdlp(monkeypatch):
     Fake.built = []
     Fake.extractions = []
     Fake.processed = []
+    Fake.progress = []
     Fake.error = None
     Fake.partial = False
     monkeypatch.setattr(sources, "YoutubeDL", Fake)

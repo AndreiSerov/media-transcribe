@@ -34,7 +34,7 @@ A Run then writes an Export, flat in the `-o` folder:
 
 Downloaded media goes to `<library name>-media/` next to the Library (`library-media/` for `library.db`) and is deleted when the Run succeeds; a failed Run keeps it so a rerun resumes. Local files are used in place and never touched.
 
-The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
+A progress bar on stderr follows the download, then Whisper (which only shows that it started and finished). A reused Transcript shows no bar. The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
 
 ## Agents in a sandbox
 

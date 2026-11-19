@@ -3,6 +3,7 @@
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from media_transcribe import export, library, sources, transcribe
@@ -11,6 +12,12 @@ from media_transcribe.errors import UserError
 # Media URLs in a resolved yt-dlp entry expire by wall-clock time, so a resolution this old
 # (a laptop's sleep counts) is made again.
 RERESOLVE_AFTER_SECONDS = 600.0
+
+# A progress callback gets (stage, fraction). Stage is "download" (only for a URL) or
+# "transcribe"; a Run that reuses a Transcript reports nothing. Fraction is a float from 0 to 1,
+# or None while the stage has started but its size is unknown. Each stage ends with 1.0.
+# Whisper gives no fractions, so "transcribe" is only (None) at the start and 1.0 at the end.
+Progress = Callable[[str, float | None], None]
 
 
 def run(
@@ -23,6 +30,7 @@ def run(
     item: int = 1,
     with_json: bool = False,
     force: bool = False,
+    progress: Progress | None = None,
 ) -> Path:
     """Get the Transcript of source, from the Library or from Whisper, and return its Export."""
     if shutil.which("ffmpeg") is None:
@@ -44,7 +52,7 @@ def run(
                 if stored is not None:
                     _say_reused(stored, model)
                 else:
-                    stored = _transcribe(lib, resolved, source, model, language)
+                    stored = _transcribe(lib, resolved, source, model, language, progress)
         path = export.write(stored, out, resolved.slug, with_json=with_json)
         if not with_json:
             # An Export left by an earlier Run would disagree with the .txt just written.
@@ -81,12 +89,21 @@ def _transcribe(
     source: str,
     model: str,
     language: str | None,
+    progress: Progress | None,
 ) -> library.Stored:
     # Next to the Library, so a failed download is still there for the rerun to resume.
     folder = lib.path.with_name(f"{lib.path.stem}-media") / resolved.slug
-    media = sources.fetch(resolved, folder)
+    report = progress or (lambda stage, fraction: None)
+    if isinstance(resolved, sources.ResolvedUrl):
+        report("download", None)
+        media = sources.fetch(resolved, folder, lambda fraction: report("download", fraction))
+        report("download", 1.0)
+    else:
+        media = sources.fetch(resolved, folder)
     print(f"Transcribing with {model}: {media.path.name}", file=sys.stderr)
+    report("transcribe", None)
     transcript = transcribe.run(media.path, model=model, language=language)
+    report("transcribe", 1.0)
     stored = lib.store(resolved.key, source=source, title=media.title, transcript=transcript)
     if isinstance(resolved, sources.ResolvedUrl):
         shutil.rmtree(folder, ignore_errors=True)
