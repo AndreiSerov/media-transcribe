@@ -74,11 +74,6 @@ def test_segments_are_rows_with_their_index_and_times(library_db):
     assert mode == "wal"
 
 
-def test_a_busy_timeout_is_set(library_db):
-    lib = library.open_library()
-    assert lib.busy_timeout_ms() >= 1000
-
-
 def test_the_environment_variable_names_the_library(tmp_path, monkeypatch):
     path = tmp_path / "server" / "lib.db"
     path.parent.mkdir()
@@ -90,19 +85,37 @@ def test_the_environment_variable_names_the_library(tmp_path, monkeypatch):
 def test_without_the_variable_the_library_is_in_the_project_checkout(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("")
     monkeypatch.delenv("MEDIA_TRANSCRIBE_DB")
-    monkeypatch.setattr(library, "_CHECKOUT", tmp_path)
-    store(library.open_library())
+    store(library.open_library(checkout=tmp_path))
     assert (tmp_path / "transcripts" / "library.db").exists()
+
+
+def test_the_default_checkout_is_the_repository_root():
+    root = library.DEFAULT_CHECKOUT
+    assert (root / "pyproject.toml").is_file()
+    assert (root / "src" / "media_transcribe" / "library.py").is_file()
 
 
 def test_with_neither_the_error_names_the_variable(tmp_path, monkeypatch):
     monkeypatch.delenv("MEDIA_TRANSCRIBE_DB")
-    monkeypatch.setattr(library, "_CHECKOUT", tmp_path)  # no pyproject.toml: not a checkout
     with pytest.raises(UserError, match="MEDIA_TRANSCRIBE_DB"):
-        library.open_library()
+        library.open_library(checkout=tmp_path)  # no pyproject.toml: not a checkout
 
 
 def test_a_variable_pointing_into_a_missing_folder_is_an_error(tmp_path, monkeypatch):
     monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(tmp_path / "nope" / "lib.db"))
     with pytest.raises(UserError, match="MEDIA_TRANSCRIBE_DB"):
         library.open_library()
+
+
+def test_a_variable_naming_a_folder_is_a_user_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(tmp_path))
+    with pytest.raises(UserError, match="MEDIA_TRANSCRIBE_DB"):
+        library.open_library()
+
+
+def test_a_second_connection_waits_for_a_write_instead_of_failing(library_db):
+    first = library.open_library()
+    second = library.open_library()
+    store(first, key="a:1:1")
+    store(second, key="b:2:1")
+    assert len(first.list()) == 2

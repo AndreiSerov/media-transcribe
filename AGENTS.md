@@ -46,7 +46,7 @@ This flow is untested. Confirm it on a Boosty post the account can access, and r
 
 ## Library
 
-Every Transcript is stored in the Library, one SQLite database at `MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in the checkout (see ADR 0002). Exports are written from it. Only `library` imports `sqlite3`, which `scripts/check` enforces, so keep new queries in that module. Tests point the variable at a temporary file (an autouse fixture in `tests/conftest.py`) and never read the real `transcripts/` folder.
+Every Transcript is stored in the Library, one SQLite database at `MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in the checkout (see ADR 0002). An Export, the `.txt` (and `.json`) a Run returns, is written from it. Only `library` imports `sqlite3`, which `scripts/check` enforces, so keep new queries in that module. Tests point the variable at a temporary file (an autouse fixture in `tests/conftest.py`) and never read the real `transcripts/` folder.
 
 ## Private data
 
@@ -54,6 +54,6 @@ This repository is public. Audio, Transcripts and the Library stay in the gitign
 
 ## Conventions
 
-- The Transcript path is the only thing on stdout, so scripts can capture it. Everything else goes to stderr.
+- The Export path is the only thing on stdout, so scripts can capture it. Everything else goes to stderr.
 - The MCP server's stdout is the protocol, so nothing else may print there.
 - Commit messages end at the body, with no `Co-Authored-By` line.

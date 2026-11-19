@@ -1,4 +1,4 @@
-"""Command line entry point. The Transcript path goes to stdout, everything else to stderr."""
+"""Command line entry point. The Export path goes to stdout, everything else to stderr."""
 
 import argparse
 import sys

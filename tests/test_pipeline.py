@@ -231,3 +231,47 @@ def test_a_run_without_a_library_fails_with_a_user_error(has_ffmpeg, tmp_path, m
     fake_whisper(monkeypatch, lambda path, **options: RESULT)
     with pytest.raises(UserError, match="MEDIA_TRANSCRIBE_DB"):
         pipeline.run(str(audio), tmp_path / "out", model="tiny")
+
+
+def test_a_forced_run_does_not_leave_a_stale_json(has_ffmpeg, tmp_path, monkeypatch, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    fake_whisper(monkeypatch, lambda p, **o: RESULT)
+    path = pipeline.run(WATCH, tmp_path, model="tiny", with_json=True)
+    new = {"language": "ru", "segments": [{"start": 0.0, "end": 1.0, "text": "Новое"}]}
+    fake_whisper(monkeypatch, lambda p, **o: new)
+    pipeline.run(WATCH, tmp_path, model="tiny", force=True)
+    assert not path.with_suffix(".json").exists()
+
+
+def test_the_language_is_lowercased(has_ffmpeg, tmp_path, monkeypatch, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    calls = counting_whisper(monkeypatch)
+    pipeline.run(WATCH, tmp_path, model="tiny")
+    pipeline.run(WATCH, tmp_path, model="tiny", language="RU")
+    assert len(calls) == 1
+    pipeline.run(WATCH, tmp_path, model="tiny", language="EN")
+    assert calls[1]["language"] == "en"
+
+
+def test_media_is_kept_when_storing_fails(has_ffmpeg, tmp_path, monkeypatch, ytdlp, library_db):
+    ytdlp.result = load("youtube-video.json")
+    counting_whisper(monkeypatch)
+
+    def broken(self, *args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(library.Library, "store", broken)
+    with pytest.raises(RuntimeError):
+        pipeline.run(WATCH, tmp_path / "out", model="tiny")
+    assert len(list(library_db.parent.rglob("source.m4a"))) == 1
+
+
+def test_media_goes_to_a_folder_named_for_the_library_not_a_shared_media_folder(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp, library_db
+):
+    ytdlp.result = load("youtube-video.json")
+    fake_whisper(monkeypatch, lambda p, **o: (_ for _ in ()).throw(RuntimeError("x")))
+    with pytest.raises(RuntimeError):
+        pipeline.run(WATCH, tmp_path / "out", model="tiny")
+    kept = next(library_db.parent.rglob("source.m4a"))
+    assert kept.relative_to(library_db.parent).parts[0] == "library-media"

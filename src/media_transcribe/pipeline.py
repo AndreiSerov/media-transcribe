@@ -22,6 +22,7 @@ def run(
     """Get the Transcript of source, from the Library or from Whisper, and return its Export."""
     if shutil.which("ffmpeg") is None:
         raise UserError("ffmpeg is required: brew install ffmpeg")
+    language = language.lower() if language else None
     resolved = sources.resolve(source, browser, item)
     lib = library.open_library()
     try:
@@ -34,7 +35,11 @@ def run(
             )
         else:
             stored = _transcribe(lib, resolved, source, model, language)
-        return export.write(stored, out, resolved.slug, with_json=with_json)
+        path = export.write(stored, out, resolved.slug, with_json=with_json)
+        if not with_json:
+            # An Export left by an earlier Run would disagree with the .txt just written.
+            path.with_suffix(".json").unlink(missing_ok=True)
+        return path
     finally:
         lib.close()
 
@@ -47,13 +52,11 @@ def _transcribe(
     language: str | None,
 ) -> library.Stored:
     # Next to the Library, so a failed download is still there for the rerun to resume.
-    folder = lib.path.parent / "media" / resolved.slug
+    folder = lib.path.with_name(f"{lib.path.stem}-media") / resolved.slug
     media = sources.fetch(resolved, folder)
     print(f"Transcribing with {model}: {media.path.name}", file=sys.stderr)
     transcript = transcribe.run(media.path, model=model, language=language)
-    lib.store(resolved.key, source=source, title=media.title, transcript=transcript)
+    stored = lib.store(resolved.key, source=source, title=media.title, transcript=transcript)
     if isinstance(resolved, sources.ResolvedUrl):
         shutil.rmtree(folder, ignore_errors=True)
-    stored = lib.find(resolved.key, model=model, language=None)
-    assert stored is not None
     return stored

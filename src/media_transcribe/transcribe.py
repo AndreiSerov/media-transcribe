@@ -46,7 +46,7 @@ def run(audio: Path, *, model: str, language: str | None) -> Transcript:
             _metal_missing = True
             raise no_metal from error
 
-    # mlx-whisper prints the detected language to stdout, which is reserved for the Transcript path.
+    # mlx-whisper prints the detected language to stdout, which is reserved for the Export path.
     with contextlib.redirect_stdout(sys.stderr):
         result = mlx_whisper.transcribe(
             str(audio),

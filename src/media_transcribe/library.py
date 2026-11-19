@@ -11,7 +11,8 @@ from media_transcribe.transcript import Segment, Stored, Transcript
 ENV_VAR = "MEDIA_TRANSCRIBE_DB"
 BUSY_TIMEOUT_MS = 30_000
 # The project checkout, found from this file: everything runs through `uv` from a checkout.
-_CHECKOUT = Path(__file__).resolve().parents[2]
+DEFAULT_CHECKOUT = Path(__file__).resolve().parents[2]
+_COLUMNS = "id, source_key, source, title, model, language, duration, created_at"
 
 _SCHEMA = """
 create table if not exists transcripts (
@@ -39,17 +40,17 @@ create table if not exists segments (
 class Library:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._db = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)
-        self._db.execute(f"pragma busy_timeout = {BUSY_TIMEOUT_MS}")
-        self._db.execute("pragma journal_mode = wal")
-        self._db.execute("pragma foreign_keys = on")
-        self._db.executescript(_SCHEMA)
+        try:
+            # The connection timeout is the busy timeout: a writer waits instead of failing.
+            self._db = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)
+            self._db.execute("pragma journal_mode = wal")
+            self._db.execute("pragma foreign_keys = on")
+            self._db.executescript(_SCHEMA)
+        except sqlite3.Error as error:
+            raise UserError(f"Can't open the Library at {path} ({ENV_VAR}): {error}") from error
 
     def close(self) -> None:
         self._db.close()
-
-    def busy_timeout_ms(self) -> int:
-        return self._db.execute("pragma busy_timeout").fetchone()[0]
 
     def find(self, key: str, *, model: str, language: str | None) -> Stored | None:
         """The Transcript of this Source key and model, if its language is the one asked for.
@@ -57,15 +58,14 @@ class Library:
         No language asked for matches whatever language Whisper detected.
         """
         row = self._db.execute(
-            "select id, source_key, source, title, model, language, duration, created_at "
-            "from transcripts where source_key = ? and model = ?",
+            f"select {_COLUMNS} from transcripts where source_key = ? and model = ?",
             (key, model),
         ).fetchone()
         if row is None or (language is not None and row[5] != language):
             return None
         return self._load(row)
 
-    def store(self, key: str, *, source: str, title: str, transcript: Transcript) -> None:
+    def store(self, key: str, *, source: str, title: str, transcript: Transcript) -> Stored:
         """Keep the Transcript, replacing one with the same Source key and model."""
         duration = max((s.end for s in transcript.segments), default=0.0)
         created_at = datetime.now(UTC).isoformat(timespec="seconds")
@@ -87,11 +87,11 @@ class Library:
                     for i, s in enumerate(transcript.segments)
                 ],
             )
+        return Stored(key, source, title, duration, created_at, transcript)
 
     def list(self) -> list[Stored]:
         rows = self._db.execute(
-            "select id, source_key, source, title, model, language, duration, created_at "
-            "from transcripts order by created_at desc, id desc"
+            f"select {_COLUMNS} from transcripts order by created_at desc, id desc"
         ).fetchall()
         return [self._load(row) for row in rows]
 
@@ -104,20 +104,20 @@ class Library:
         return Stored(key, source, title, duration, created_at, transcript)
 
 
-def open_library() -> Library:
+def open_library(checkout: Path = DEFAULT_CHECKOUT) -> Library:
     """Open the Library, creating it when its folder exists; never a hidden second one."""
-    return Library(_path())
+    return Library(_path(checkout))
 
 
-def _path() -> Path:
+def _path(checkout: Path) -> Path:
     named = os.environ.get(ENV_VAR)
     if named:
         path = Path(named).expanduser()
         if not path.parent.is_dir():
             raise UserError(f"{ENV_VAR} points into a folder that doesn't exist: {path.parent}")
         return path
-    if (_CHECKOUT / "pyproject.toml").is_file():
-        folder = _CHECKOUT / "transcripts"
+    if (checkout / "pyproject.toml").is_file():
+        folder = checkout / "transcripts"
         folder.mkdir(exist_ok=True)
         return folder / "library.db"
     raise UserError(

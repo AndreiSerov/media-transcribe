@@ -4,6 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Wording that went stale when the Export replaced the Transcript folder.
+if rg -n "Transcript path|transcript\.txt|path of transcript" AGENTS.md README.md src; then
+    echo "stale wording: say Export path, not Transcript path or transcript.txt" >&2
+    exit 1
+fi
 uv run ruff check
 uv run ruff format --check
 uv run lint-imports --no-cache

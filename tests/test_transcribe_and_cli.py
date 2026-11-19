@@ -118,7 +118,7 @@ def test_main_does_not_hide_unexpected_errors(has_ffmpeg, tmp_path, monkeypatch)
         cli.main([str(audio), "-o", str(tmp_path / "out")])
 
 
-def test_main_prints_only_the_transcript_path_to_stdout(has_ffmpeg, tmp_path, monkeypatch, capsys):
+def test_main_prints_only_the_export_path_to_stdout(has_ffmpeg, tmp_path, monkeypatch, capsys):
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     calls = []

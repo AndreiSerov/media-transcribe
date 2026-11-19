@@ -56,7 +56,7 @@ ResolvedSource = ResolvedFile | ResolvedUrl
 
 
 def _slugify(title: str, media_id: str = "", max_length: int = 80) -> str:
-    """Make a folder name, keeping Cyrillic and adding the id so episodes never collide."""
+    """Make an Export name, keeping Cyrillic and adding the id so episodes never collide."""
     slug = re.sub(r"[^\w]+", "-", title, flags=re.UNICODE).strip("-_")[:max_length].rstrip("-_")
     safe_id = re.sub(r"[^\w-]+", "", media_id)[:12]
     return "-".join(part for part in (slug, safe_id) if part) or "untitled"
