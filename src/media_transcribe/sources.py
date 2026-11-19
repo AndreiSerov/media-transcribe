@@ -3,7 +3,7 @@
 import hashlib
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from yt_dlp import YoutubeDL
@@ -23,16 +23,36 @@ class Media:
 
 
 @dataclass(frozen=True)
-class ResolvedSource:
-    """A Source known by its key and title, with what is needed to fetch its Media."""
+class ResolvedFile:
+    """A local file known by its content; its Media is the file itself, used in place.
+
+    Source key: `file:<sha256 of the content>`.
+    """
 
     key: str
     title: str
     slug: str  # folder name for today's Transcript folders
-    path: Path | None = None  # set for a local file, which is used in place
-    url: str = ""
-    browser: str | None = None
-    item: int = 1
+    path: Path
+
+
+@dataclass(frozen=True)
+class ResolvedUrl:
+    """One Item of a URL, as yt-dlp described it; fetching downloads exactly this entry.
+
+    Source key: `<extractor>:<media id>:<Item>`. The extractor is the part before the first
+    ':' and the Item the part after the last ':'; the media id between them may hold ':', so
+    a parser splits from both ends.
+    """
+
+    key: str
+    title: str
+    slug: str
+    entry: dict = field(repr=False, compare=False)
+    browser: str | None
+    item: int
+
+
+ResolvedSource = ResolvedFile | ResolvedUrl
 
 
 def _slugify(title: str, media_id: str = "", max_length: int = 80) -> str:
@@ -83,7 +103,7 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
     """Work out which Source this is without downloading anything."""
     local = Path(source).expanduser()
     if local.is_file():
-        return ResolvedSource(
+        return ResolvedFile(
             key="file:" + _hash_file(local),
             title=local.stem,
             slug=_slugify(local.stem),
@@ -102,13 +122,15 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
     if count > 1:
         print(f"This link has {count} items; using item {item} (see --item).", file=sys.stderr)
     media_id = str(entry.get("id") or "")
+    if not media_id:
+        raise SourceError("The site gave no id for this media, so it can't be told apart.")
     extractor = entry.get("extractor_key") or info.get("extractor_key") or "unknown"
     entry_item = entry.get("playlist_index") or 1
-    return ResolvedSource(
-        key=f"{extractor}:{media_id or source}:{entry_item}",
+    return ResolvedUrl(
+        key=f"{extractor}:{media_id}:{entry_item}",
         title=title,
         slug=_slugify(title, media_id),
-        url=source,
+        entry=entry,
         browser=browser,
         item=item,
     )
@@ -116,15 +138,16 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
 
 def fetch(resolved: ResolvedSource, folder: Path) -> Media:
     """Get the Media of a resolved Source: a URL is downloaded into folder, a file stays put."""
-    if resolved.path is not None:
+    if isinstance(resolved, ResolvedFile):
         return Media(resolved.path, resolved.title)
     try:
         folder.mkdir(parents=True, exist_ok=True)
         print(f"Downloading: {resolved.title}", file=sys.stderr)
-        # yt-dlp skips a finished file and resumes a partial one, so reruns stay cheap.
+        # Downloads the entry resolve saw, not a fresh extraction of the link. yt-dlp skips a
+        # finished file and resumes a partial one, so reruns stay cheap.
         options = _build_options(resolved.browser, resolved.item, str(folder / "source.%(ext)s"))
         with YoutubeDL(options) as ydl:
-            ydl.download([resolved.url])
+            ydl.process_ie_result(resolved.entry, download=True)
     except DownloadError as error:
         raise SourceError(_explain(error, resolved.browser)) from error
     return Media(_downloaded_file(folder), resolved.title)
@@ -132,9 +155,12 @@ def fetch(resolved: ResolvedSource, folder: Path) -> Media:
 
 def _hash_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
+    try:
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    except OSError as error:
+        raise SourceError(f"Can't read {path}: {error.strerror or error}") from error
     return digest.hexdigest()
 
 

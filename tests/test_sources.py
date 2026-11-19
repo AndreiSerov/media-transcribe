@@ -25,6 +25,7 @@ def test_resolving_a_url_asks_yt_dlp_for_metadata_only(ytdlp):
     resolved = sources.resolve(YOUTUBE_URL)
     assert resolved.key == "Youtube:nBVuemyrMgE:1"
     assert resolved.title == "Is salt the most important ingredient in history? - Carolyn Beans"
+    assert ytdlp.extractions == [False]
     assert len(ytdlp.built) == 1
     assert "outtmpl" not in ytdlp.built[0]
 
@@ -37,6 +38,43 @@ def test_two_items_of_a_feed_have_different_keys(ytdlp):
     third = sources.resolve(FEED_URL, item=3)
     assert second.key == "Generic:e850ca68-c500-40cc-9c14-8fdd29ed828c:2"
     assert third.key == "Generic:other-episode:3"
+
+
+def test_a_single_video_keeps_item_one_whatever_item_was_asked(ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    assert sources.resolve(YOUTUBE_URL, item=3).key == "Youtube:nBVuemyrMgE:1"
+
+
+def test_the_key_uses_the_entrys_own_index_not_the_requested_item(ytdlp):
+    ytdlp.result = load("podcast-feed-item-2.json")
+    assert sources.resolve(FEED_URL, item=5).key.endswith(":2")
+
+
+def test_fetch_downloads_the_resolved_entry_not_the_feed_again(tmp_path, ytdlp):
+    ytdlp.result = load("podcast-feed-item-2.json")
+    resolved = sources.resolve(FEED_URL, item=2)
+    media = sources.fetch(resolved, tmp_path / "w")
+    assert ytdlp.extractions == [False]
+    assert [entry["id"] for entry in ytdlp.processed] == [ytdlp.result["entries"][0]["id"]]
+    assert media.title == ytdlp.result["entries"][0]["title"]
+    assert media.path == tmp_path / "w" / "source.m4a"
+
+
+def test_an_unreadable_local_file_is_a_source_error(tmp_path):
+    audio = tmp_path / "call.m4a"
+    audio.write_bytes(b"x")
+    audio.chmod(0)
+    try:
+        with pytest.raises(sources.SourceError, match="call.m4a"):
+            sources.resolve(str(audio))
+    finally:
+        audio.chmod(0o600)
+
+
+def test_an_entry_without_an_id_is_a_source_error(ytdlp):
+    ytdlp.result = {"title": "No id"}
+    with pytest.raises(sources.SourceError):
+        sources.resolve("https://example.com/x")
 
 
 def test_local_file_key_is_the_content_hash_with_a_file_prefix(tmp_path):

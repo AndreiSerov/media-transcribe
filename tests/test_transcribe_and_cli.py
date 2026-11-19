@@ -21,6 +21,7 @@ def test_run_returns_the_transcript_as_a_value_and_writes_nothing(tmp_path, monk
     assert [(s.start, s.end, s.text) for s in transcript.segments] == [
         (3725.9, 3727.0, "  Привет. ")
     ]
+    assert isinstance(transcript.segments, tuple)
     assert list(tmp_path.iterdir()) == []
 
 

@@ -24,7 +24,7 @@ class Segment:
 
 @dataclass(frozen=True)
 class Transcript:
-    segments: list[Segment]
+    segments: tuple[Segment, ...]
     language: str
     model: str
 
@@ -70,5 +70,5 @@ def run(audio: Path, *, model: str, language: str | None) -> Transcript:
             condition_on_previous_text=False,
             verbose=False,
         )
-    segments = [Segment(s["start"], s["end"], s["text"]) for s in result["segments"]]
+    segments = tuple(Segment(s["start"], s["end"], s["text"]) for s in result["segments"])
     return Transcript(segments, result["language"], model)

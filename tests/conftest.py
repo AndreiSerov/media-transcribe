@@ -28,6 +28,8 @@ def ytdlp(monkeypatch):
         error: ClassVar[Exception | None] = None
         built: ClassVar[list[dict]] = []
         partial: ClassVar[bool] = False
+        extractions: ClassVar[list[bool]] = []  # the `download` flag of each extract_info
+        processed: ClassVar[list[dict]] = []  # the entries given to process_ie_result
 
         def __init__(self, options):
             self.options = options
@@ -40,11 +42,16 @@ def ytdlp(monkeypatch):
             return False
 
         def extract_info(self, url, download):
+            Fake.extractions.append(download)
             if Fake.error:
                 raise Fake.error
             return copy.deepcopy(Fake.result)
 
-        def download(self, urls):
+        def process_ie_result(self, entry, download):
+            assert download is True
+            Fake.processed.append(entry)
+            if Fake.error:
+                raise Fake.error
             template = self.options["outtmpl"]["default"]
             finished = Path(template.replace("%(ext)s", "m4a"))
             finished.write_bytes(b"x")
@@ -56,6 +63,8 @@ def ytdlp(monkeypatch):
                 os.utime(part, (later, later))
 
     Fake.built = []
+    Fake.extractions = []
+    Fake.processed = []
     Fake.error = None
     Fake.partial = False
     monkeypatch.setattr(sources, "YoutubeDL", Fake)
