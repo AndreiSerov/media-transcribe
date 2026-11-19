@@ -91,6 +91,17 @@ class Library:
             return None
         return self._load(row)
 
+    def find_model(self, key: str, model: str | None) -> Stored | None:
+        """The Transcript of this Source key from this model, or the newest when none is named."""
+        if model is not None:
+            return self.find(key, model=model, language=None)
+        row = self._db.execute(
+            f"select {_COLUMNS} from transcripts where source_key = ? "
+            "order by created_at desc, id desc limit 1",
+            (key,),
+        ).fetchone()
+        return None if row is None else self._load(row)
+
     def store(self, key: str, *, source: str, title: str, transcript: Transcript) -> Stored:
         """Keep the Transcript, replacing one with the same Source key and model."""
         duration = max((s.end for s in transcript.segments), default=0.0)

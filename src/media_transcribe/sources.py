@@ -62,6 +62,25 @@ def _slugify(title: str, media_id: str = "", max_length: int = 80) -> str:
     return "-".join(part for part in (slug, safe_id) if part) or "untitled"
 
 
+_KEY = re.compile(r"file:[0-9a-f]{64}|[^\s:/]+:.+:\d+")
+
+
+def is_key(text: str) -> bool:
+    """Whether text is a Source key rather than a URL or a file."""
+    return (
+        not re.match(r"https?://", text)
+        and not Path(text).expanduser().exists()
+        and _KEY.fullmatch(text) is not None
+    )
+
+
+def slug_of_key(key: str, title: str) -> str:
+    """The Export name of a stored Transcript: what `resolve` gives the same Source."""
+    if key.startswith("file:"):
+        return _slugify(title, key.removeprefix("file:"))
+    return _slugify(title, key.split(":", 1)[1].rsplit(":", 1)[0])
+
+
 def _build_options(browser: str | None, item: int, outtmpl: str | None = None) -> dict:
     options = {
         # The smallest video is enough when a site has no separate audio track.

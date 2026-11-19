@@ -43,13 +43,54 @@ def run(
                     _say_reused(stored, model)
                 else:
                     stored = _transcribe(lib, resolved, source, model, language)
-        path = export.write(stored, out, resolved.slug, with_json=with_json)
-        if not with_json:
-            # An Export left by an earlier Run would disagree with the .txt just written.
-            path.with_suffix(".json").unlink(missing_ok=True)
-        return path
+        return _write_export(stored, out, resolved.slug, with_json)
     finally:
         lib.close()
+
+
+def export_stored(
+    target: str,
+    out: Path,
+    *,
+    model: str | None = None,
+    browser: str | None = None,
+    item: int = 1,
+    with_json: bool = False,
+) -> Path:
+    """Write the Export of a stored Transcript without a Run; target is a Source or a Source key.
+
+    A Source is resolved for its key only (no download); a Source key needs no network.
+    Without a model the newest Transcript of the key is exported.
+    """
+    key = target if sources.is_key(target) else sources.resolve(target, browser, item).key
+    lib = library.open_library()
+    try:
+        stored = lib.find_model(key, model)
+    finally:
+        lib.close()
+    if stored is None:
+        which = f" from the model {model}" if model else ""
+        raise UserError(
+            f"No Transcript{which} is stored for {key}. Run `media-transcribe <Source>` first."
+        )
+    return _write_export(stored, out, sources.slug_of_key(key, stored.title), with_json)
+
+
+def list_transcripts() -> list[library.Stored]:
+    """Every Transcript in the Library, newest first."""
+    lib = library.open_library()
+    try:
+        return lib.list()
+    finally:
+        lib.close()
+
+
+def _write_export(stored: library.Stored, out: Path, slug: str, with_json: bool) -> Path:
+    path = export.write(stored, out, slug, with_json=with_json)
+    if not with_json:
+        # An Export left by an earlier Run would disagree with the .txt just written.
+        path.with_suffix(".json").unlink(missing_ok=True)
+    return path
 
 
 def _say_reused(stored: library.Stored, model: str) -> None:

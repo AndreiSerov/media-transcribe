@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from media_transcribe import pipeline, transcribe
+from media_transcribe import export, pipeline, transcribe
 from media_transcribe.errors import UserError
 
 
@@ -34,22 +34,79 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    try:
-        path = pipeline.run(
-            args.source,
+def _parse_export(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="media-transcribe export",
+        description="Write the Export of a stored Transcript, without a Run.",
+    )
+    parser.add_argument("target", help="a Source (URL or file) or a Source key")
+    parser.add_argument("-o", "--out", type=Path, default=Path("transcripts"), help="Export folder")
+    parser.add_argument("--json", action="store_true", help="also write the segments as .json")
+    parser.add_argument(
+        "-m", "--model", choices=transcribe.MODELS, help="export this model's Transcript"
+    )
+    parser.add_argument("--browser", help="browser whose cookies resolve a paid Source")
+    parser.add_argument("--item", type=int, default=1, help="which item of a post or feed")
+    return parser.parse_args(argv)
+
+
+def _export(argv: list[str]) -> int:
+    args = _parse_export(argv)
+    print(
+        pipeline.export_stored(
+            args.target,
             args.out,
             model=args.model,
-            language=args.language,
             browser=args.browser,
             item=args.item,
             with_json=args.json,
-            force=args.force,
         )
+    )
+    return 0
+
+
+def _list(argv: list[str]) -> int:
+    argparse.ArgumentParser(
+        prog="media-transcribe list", description="List the Transcripts in the Library."
+    ).parse_args(argv)
+    for stored in pipeline.list_transcripts():
+        fields = (
+            stored.key,
+            stored.title,
+            stored.created_at[:10],
+            export.stamp(stored.duration),
+            stored.transcript.model,
+        )
+        print("\t".join(field.replace("\t", " ").replace("\n", " ") for field in fields))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        # A Source can't be named like a command; pass it as ./list.
+        if argv and argv[0] == "export":
+            return _export(argv[1:])
+        if argv and argv[0] == "list":
+            return _list(argv[1:])
+        return _run(argv)
     except UserError as error:
         print(error, file=sys.stderr)
         return 1
+
+
+def _run(argv: list[str]) -> int:
+    args = parse_args(argv)
+    path = pipeline.run(
+        args.source,
+        args.out,
+        model=args.model,
+        language=args.language,
+        browser=args.browser,
+        item=args.item,
+        with_json=args.json,
+        force=args.force,
+    )
     print(path)
     return 0
 

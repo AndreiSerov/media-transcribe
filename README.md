@@ -36,6 +36,18 @@ Downloaded media goes to `<library name>-media/` next to the Library (`library-m
 
 The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
 
+### `export` and `list`
+
+```sh
+uv run media-transcribe list
+uv run media-transcribe export 'https://youtu.be/jNQXAC9IVRw' --json -o ~/notes
+uv run media-transcribe export file:<sha256> -m tiny
+```
+
+`export <Source or Source key>` writes the Export of a stored Transcript without a Run and prints its path. A Source is resolved for its key from yt-dlp metadata only (no download; `--browser` and `--item` work as in a Run); a Source key such as `file:<sha256>` or `Youtube:jNQXAC9IVRw:1` needs no network. When several models hold a Transcript for the key, `-m` picks one and otherwise the newest is used. A key with no Transcript is an error that names the Run to do first. It takes `-o` and `--json` like a Run, and the `.txt` holds one Transcript per Source, so exporting another model overwrites the earlier file. A Source named `export` or `list` must be passed as `./export`.
+
+`list` prints one tab-separated line per Transcript to stdout, newest first: Source key, title, date, duration and model. Neither command loads Whisper.
+
 ## Agents in a sandbox
 
 Whisper needs the Metal GPU, and the sandbox of the Codex app and the ChatGPT app has none, so running the CLI from inside it fails. The MCP server `media-transcribe-mcp` runs on your Mac outside the sandbox and does the work for the agent.
