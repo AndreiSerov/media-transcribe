@@ -1,4 +1,7 @@
 import json
+import os
+
+import pytest
 
 from media_transcribe import export, library
 from media_transcribe.transcript import Segment, Transcript
@@ -41,3 +44,18 @@ def test_a_repeated_export_overwrites(tmp_path):
     (tmp_path / "s.txt").write_text("stale")
     export.write(first, tmp_path, "s", with_json=False)
     assert (tmp_path / "s.txt").read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
+
+
+def test_a_failed_write_leaves_the_earlier_export_intact(tmp_path, monkeypatch):
+    good = stored()
+    path = export.write(good, tmp_path, "s", with_json=False)
+    before = path.read_text(encoding="utf-8")
+
+    def fail(*args):
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="interrupted"):
+        export.write(good, tmp_path, "s", with_json=True)
+    assert path.read_text(encoding="utf-8") == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["s.txt"]

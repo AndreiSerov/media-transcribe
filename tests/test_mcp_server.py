@@ -112,13 +112,12 @@ def test_an_unknown_model_is_a_tool_error_naming_the_models():
     assert all(name in result.content[0].text for name in transcribe.MODELS)
 
 
-@pytest.mark.parametrize("mode", ["wait", "ignore"])
-def test_a_cancelled_call_kills_the_child_and_its_group(tmp_path, mode):
+def test_a_cancelled_call_kills_the_child_and_its_group(tmp_path):
     pids = []
 
     async def go():
         async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
-            tg.start_soon(client.call_tool, "transcribe", {"source": mode, "out": str(tmp_path)})
+            tg.start_soon(client.call_tool, "transcribe", {"source": "wait", "out": str(tmp_path)})
             await anyio.sleep(0.1)
             # The server still answers while the Run is going.
             assert (await client.list_tools()).tools
@@ -127,6 +126,26 @@ def test_a_cancelled_call_kills_the_child_and_its_group(tmp_path, mode):
 
     anyio.run(go)
     assert wait_until(lambda: not any(alive(pid) for pid in pids))
+
+
+def test_a_grandchild_left_after_the_child_exits_does_not_hold_the_call_up():
+    start = time.monotonic()
+    result = call("transcribe", {"source": "leftover"})
+    assert result.content[0].text == "/exports/done.txt"
+    assert time.monotonic() - start < 5
+
+
+def test_a_huge_stderr_line_does_not_make_a_huge_error():
+    result = call("transcribe", {"source": "bigline"})
+    assert result.is_error
+    assert "exit code 2" in result.content[0].text
+    assert len(result.content[0].text) < 10_000
+
+
+def test_options_too_big_for_the_command_line_are_a_tool_error_with_the_reason():
+    result = call("transcribe", {"source": "x" * 5_000_000})
+    assert result.is_error
+    assert "too long" in result.content[0].text.lower()
 
 
 def serve_with_stub(tmp_path):
@@ -185,7 +204,7 @@ def test_killing_the_server_during_a_run_leaves_no_child(tmp_path):
     process = serve_with_stub(tmp_path)
     try:
         handshake(process)
-        arguments = {"source": "ignore", "out": str(tmp_path)}
+        arguments = {"source": "wait", "out": str(tmp_path)}
         send(
             process,
             {

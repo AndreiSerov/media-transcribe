@@ -26,6 +26,9 @@ def child_env(tmp_path):
 
 
 def start_child(env, **options):
+    """Start a child with every option the server sends, the given ones overriding."""
+    full = {"model": "turbo", "language": None, "item": 1, "browser": None, "force": False}
+    options = full | options
     return subprocess.Popen(
         [sys.executable, "-m", "media_transcribe.child", json.dumps(options)],
         stdin=subprocess.PIPE,
@@ -77,6 +80,50 @@ def test_the_child_exits_when_its_stdin_reaches_eof(child_env, tmp_path):
     child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
     child.stdin.close()
     child.wait(timeout=10)
-    assert child.returncode != 0
+    assert child.returncode == 1
     child.stdout.close()
     child.stderr.close()
+
+
+def test_an_unexpected_error_exits_1_with_its_traceback(child_env, tmp_path):
+    fake = tmp_path / "boom" / "mlx_whisper"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text(
+        "def transcribe(path, **o):\n    raise RuntimeError('mlx crashed')\n"
+    )
+    child_env["PYTHONPATH"] = str(fake.parent)
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
+    stdout, stderr = finish(child)
+    assert stdout == ""
+    assert child.returncode == 1
+    assert "RuntimeError: mlx crashed" in stderr
+    assert "Fatal Python error" not in stderr
+
+
+def test_output_on_fd_1_without_a_newline_does_not_swallow_the_result_line(child_env, tmp_path):
+    fake = tmp_path / "noisy" / "mlx_whisper"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text(
+        "import os\n"
+        "def transcribe(path, **o):\n"
+        "    os.write(1, b'frame= 10')\n"
+        "    return {'language': 'ru', 'segments': []}\n"
+    )
+    child_env["PYTHONPATH"] = str(fake.parent)
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
+    stdout, stderr = finish(child)
+    assert [line["ok"] for line in json_lines(stdout)] == [True]
+    assert "frame= 10" in stderr
+
+
+def test_the_result_line_survives_a_non_utf8_locale(child_env, tmp_path):
+    child_env["LC_ALL"] = "en_US.ISO8859-1"
+    child = start_child(child_env, source="нет", out=str(tmp_path / "out"))
+    stdout, _ = finish(child)
+    assert json_lines(stdout) == [
+        {"ok": False, "error": "Not an existing file or an http(s) URL: нет"}
+    ]

@@ -36,7 +36,7 @@ root_package = "media_transcribe"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "cli and mcp_server on top, then pipeline, then the workers, then the value types"
+name = "cli, mcp_server and child on top, then pipeline, then the workers, then the value types"
 type = "layers"
 layers = [
     "media_transcribe.cli | media_transcribe.mcp_server | media_transcribe.child",

@@ -8,6 +8,7 @@ inside a Run, and leaves no child behind when it dies.
 import collections
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -64,30 +65,50 @@ async def transcribe_source(
         return await _run_child(options)
 
 
+_LINE_BREAK = re.compile(rb"[\r\n]")
+_PARTIAL_LINE_BYTES = 2048
+
+
+async def _lines(stream: anyio.abc.ByteReceiveStream, *, keep: int | None = None):
+    """Yield the non-empty lines of a stream, \\r counting as a line break.
+
+    keep caps an unfinished line to its last bytes, so a stream with no line breaks can't grow
+    without bound. Only the new chunk is searched for a break.
+    """
+    buffer = bytearray()
+    async for chunk in stream:
+        start = len(buffer)
+        buffer += chunk
+        while match := _LINE_BREAK.search(buffer, start):
+            line = bytes(buffer[: match.start()])
+            del buffer[: match.end()]
+            start = 0
+            if line:
+                yield line.decode(errors="replace")
+        if keep is not None and len(buffer) > keep:
+            del buffer[:-keep]
+        start = len(buffer)
+    if buffer:
+        yield bytes(buffer).decode(errors="replace")
+
+
 async def _run_child(options: dict) -> str:
     result: dict | None = None
     tail: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES)
-    process = await anyio.open_process(
-        [*CHILD_COMMAND, json.dumps(options)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
-
-    async def read_lines(stream: anyio.abc.ByteReceiveStream):
-        buffer = b""
-        async for chunk in stream:
-            buffer += chunk
-            *lines, buffer = buffer.split(b"\n")
-            for line in lines:
-                yield line.decode(errors="replace")
-        if buffer:
-            yield buffer.decode(errors="replace")
+    try:
+        process = await anyio.open_process(
+            [*CHILD_COMMAND, json.dumps(options)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise ToolError(f"Could not start the Run: {error.strerror or error}") from error
 
     async def read_stdout() -> None:
         nonlocal result
-        async for line in read_lines(process.stdout):
+        async for line in _lines(process.stdout):
             try:
                 event = json.loads(line)
             except ValueError:
@@ -97,14 +118,17 @@ async def _run_child(options: dict) -> str:
                 result = event
 
     async def read_stderr() -> None:
-        async for line in read_lines(process.stderr):
+        async for line in _lines(process.stderr, keep=_PARTIAL_LINE_BYTES):
             tail.append(line)
 
     try:
         async with anyio.create_task_group() as tg:
             tg.start_soon(read_stdout)
             tg.start_soon(read_stderr)
-        await process.wait()
+            await process.wait()
+            # A grandchild that outlived the child still holds the pipes open: end it, so
+            # the readers see EOF.
+            _kill_group(process.pid)
     finally:
         # A cancelled call must not leave its child running.
         with anyio.CancelScope(shield=True):
