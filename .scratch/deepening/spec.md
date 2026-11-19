@@ -122,5 +122,7 @@ A good test goes through a module's interface and checks what a caller sees: the
 
 - Grilling refined the child's result from one JSON line to JSON Lines with progress events first, because progress has to reach the MCP server.
 - The Item stays in the Source key by the user's decision (2026-11-19, ticket 04 review): a video taken from a playlist and by its watch URL get separate Transcripts, and a feed episode gets a new Source key when newer episodes push it down. The Item is yt-dlp's `playlist_index` (the position in the original list), `1` for a single video.
+- One Export file per Source (user's decision, ticket 05 review): `<slug>.txt` holds the latest Run whatever the model, and `export -m` brings back another model's Transcript. User stories 17 and 18 mean one file per Source in a folder.
+- An explicit `-l` that differs from the stored language replaces the Transcript for that Source key and model (user's decision, ticket 05 review). `-l` is lowercased so `RU` matches `ru`.
 - Source key normalisation relies on yt-dlp's extractor and id, so a site yt-dlp handles generically keys on what its generic extractor returns; record the feed fixture's shape when writing tests.
 - The deny rules in `.claude/settings.json` cover `transcripts/`, which now holds the Library as well as Exports.
