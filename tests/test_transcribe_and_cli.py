@@ -9,28 +9,19 @@ from media_transcribe.errors import UserError
 
 
 def run_with_defaults(tmp_path, **overrides):
-    options = {"model": "tiny", "language": None, "source": "https://x", "title": "T"}
-    return transcribe.run(tmp_path / "call.mp3", tmp_path / "new", **{**options, **overrides})
+    options = {"model": "tiny", "language": None}
+    return transcribe.run(tmp_path / "call.mp3", **{**options, **overrides})
 
 
-def test_run_writes_the_text_and_creates_the_folder(tmp_path, monkeypatch):
+def test_run_returns_the_transcript_as_a_value_and_writes_nothing(tmp_path, monkeypatch):
     fake_whisper(monkeypatch, lambda path, **options: RESULT)
-    path = run_with_defaults(tmp_path)
-    assert path == tmp_path / "new" / "transcript.txt"
-    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
-
-
-def test_run_writes_json_with_metadata_and_unescaped_cyrillic(tmp_path, monkeypatch):
-    fake_whisper(monkeypatch, lambda path, **options: RESULT)
-    run_with_defaults(tmp_path, source="https://x/1", title="Заголовок")
-    raw = (tmp_path / "new" / "transcript.json").read_text(encoding="utf-8")
-    assert "Привет" in raw
-    saved = json.loads(raw)
-    assert saved["source"] == "https://x/1"
-    assert saved["title"] == "Заголовок"
-    assert saved["model"] == "tiny"
-    assert saved["language"] == "ru"
-    assert saved["segments"] == RESULT["segments"]
+    transcript = run_with_defaults(tmp_path)
+    assert transcript.model == "tiny"
+    assert transcript.language == "ru"
+    assert [(s.start, s.end, s.text) for s in transcript.segments] == [
+        (3725.9, 3727.0, "  Привет. ")
+    ]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_run_keeps_whisper_output_off_stdout(tmp_path, monkeypatch, capsys):
@@ -143,7 +134,7 @@ def test_main_reports_a_source_error_and_exits_non_zero(tmp_path, monkeypatch, c
     def denied(*args):
         raise sources.SourceError("needs a subscription")
 
-    monkeypatch.setattr(sources, "fetch", denied)
+    monkeypatch.setattr(sources, "resolve", denied)
     assert cli.main(["https://example.com/x", "-o", str(tmp_path)]) == 1
     captured = capsys.readouterr()
     assert "needs a subscription" in captured.err

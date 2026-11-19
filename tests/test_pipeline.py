@@ -21,10 +21,10 @@ def test_run_on_a_local_file_returns_the_transcript_path(has_ffmpeg, tmp_path, m
 def test_run_without_ffmpeg_raises_before_fetching(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name: None)
 
-    def fetch(*args):
-        raise AssertionError("fetch must not run")
+    def resolve(*args):
+        raise AssertionError("resolve must not run")
 
-    monkeypatch.setattr(sources, "fetch", fetch)
+    monkeypatch.setattr(sources, "resolve", resolve)
     with pytest.raises(UserError, match="brew install ffmpeg"):
         pipeline.run("x.mp3", tmp_path)
 
@@ -48,3 +48,20 @@ def test_pipeline_passes_every_option_through(has_ffmpeg, tmp_path, monkeypatch,
     saved = json.loads((path.parent / "transcript.json").read_text(encoding="utf-8"))
     assert saved["title"] == ytdlp.result["title"]
     assert saved["model"] == "large-v3"
+
+
+def test_run_writes_the_text_and_json_folder_as_before(has_ffmpeg, tmp_path, monkeypatch):
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+    path = pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
+    raw = (path.parent / "transcript.json").read_text(encoding="utf-8")
+    assert "Привет" in raw
+    assert json.loads(raw) == {
+        "source": str(audio),
+        "title": "call",
+        "model": "tiny",
+        "language": "ru",
+        "segments": RESULT["segments"],
+    }

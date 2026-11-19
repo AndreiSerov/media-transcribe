@@ -1,9 +1,9 @@
-"""Run Whisper locally and write the Transcript files."""
+"""Run Whisper locally and return the Transcript as a value."""
 
 import contextlib
-import json
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from media_transcribe.errors import UserError
@@ -13,6 +13,20 @@ MODELS = {
     "turbo": "mlx-community/whisper-large-v3-turbo",
     "large-v3": "mlx-community/whisper-large-v3-mlx",
 }
+
+
+@dataclass(frozen=True)
+class Segment:
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
+class Transcript:
+    segments: list[Segment]
+    language: str
+    model: str
 
 
 class TranscribeError(UserError):
@@ -26,16 +40,8 @@ _metal_missing = False
 _import_lock = threading.Lock()
 
 
-def run(
-    audio: Path,
-    folder: Path,
-    *,
-    model: str,
-    language: str | None,
-    source: str,
-    title: str,
-) -> Path:
-    """Transcribe audio, write the Transcript into folder and return the path of transcript.txt."""
+def run(audio: Path, *, model: str, language: str | None) -> Transcript:
+    """Transcribe audio and return the Transcript. Nothing is written."""
     global _metal_missing
     no_metal = TranscribeError(
         "Whisper needs the Metal GPU, which this process can't reach. "
@@ -64,24 +70,5 @@ def run(
             condition_on_previous_text=False,
             verbose=False,
         )
-    metadata = {"source": source, "title": title, "model": model}
-    return _write_outputs(result, folder, metadata)
-
-
-def _stamp(seconds: float) -> str:
-    total = int(seconds)
-    return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
-
-
-def _format_text(segments: list[dict]) -> str:
-    return "".join(f"[{_stamp(s['start'])}] {s['text'].strip()}\n" for s in segments)
-
-
-def _write_outputs(result: dict, folder: Path, metadata: dict) -> Path:
-    folder.mkdir(parents=True, exist_ok=True)
-    text_path = folder / "transcript.txt"
-    text_path.write_text(_format_text(result["segments"]), encoding="utf-8")
-    (folder / "transcript.json").write_text(
-        json.dumps({**metadata, **result}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    return text_path
+    segments = [Segment(s["start"], s["end"], s["text"]) for s in result["segments"]]
+    return Transcript(segments, result["language"], model)

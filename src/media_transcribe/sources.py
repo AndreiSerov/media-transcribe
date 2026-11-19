@@ -1,5 +1,6 @@
 """Turn a local path or a URL into a media file on disk."""
 
+import hashlib
 import re
 import sys
 from dataclasses import dataclass
@@ -19,7 +20,19 @@ class SourceError(UserError):
 class Media:
     path: Path
     title: str
-    folder: Path
+
+
+@dataclass(frozen=True)
+class ResolvedSource:
+    """A Source known by its key and title, with what is needed to fetch its Media."""
+
+    key: str
+    title: str
+    slug: str  # folder name for today's Transcript folders
+    path: Path | None = None  # set for a local file, which is used in place
+    url: str = ""
+    browser: str | None = None
+    item: int = 1
 
 
 def _slugify(title: str, media_id: str = "", max_length: int = 80) -> str:
@@ -66,35 +79,63 @@ def _pick_title(info: dict, entry: dict) -> str:
     return entry.get("title") or info.get("title") or "untitled"
 
 
-def fetch(source: str, out_root: Path, browser: str | None = None, item: int = 1) -> Media:
+def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedSource:
+    """Work out which Source this is without downloading anything."""
     local = Path(source).expanduser()
     if local.is_file():
-        return Media(local.resolve(), local.stem, out_root / _slugify(local.stem))
+        return ResolvedSource(
+            key="file:" + _hash_file(local),
+            title=local.stem,
+            slug=_slugify(local.stem),
+            path=local.resolve(),
+        )
     if not re.match(r"https?://", source):
         raise SourceError(f"Not an existing file or an http(s) URL: {source}")
-    return _download(source, out_root, browser, item)
-
-
-def _download(url: str, out_root: Path, browser: str | None, item: int) -> Media:
     try:
         with YoutubeDL(_build_options(browser, item)) as ydl:
-            info = ydl.extract_info(url, download=False)
-        entry = _pick_entry(info)
-        title = _pick_title(info, entry)
-        count = info.get("playlist_count") or 0
-        if count > 1:
-            print(f"This link has {count} items; using item {item} (see --item).", file=sys.stderr)
-
-        folder = out_root / _slugify(title, str(entry.get("id", "")))
-        folder.mkdir(parents=True, exist_ok=True)
-        print(f"Downloading: {title}", file=sys.stderr)
-        # yt-dlp skips a finished file and resumes a partial one, so reruns stay cheap.
-        with YoutubeDL(_build_options(browser, item, str(folder / "source.%(ext)s"))) as ydl:
-            ydl.download([url])
+            info = ydl.extract_info(source, download=False)
     except DownloadError as error:
         raise SourceError(_explain(error, browser)) from error
+    entry = _pick_entry(info)
+    title = _pick_title(info, entry)
+    count = info.get("playlist_count") or 0
+    if count > 1:
+        print(f"This link has {count} items; using item {item} (see --item).", file=sys.stderr)
+    media_id = str(entry.get("id") or "")
+    extractor = entry.get("extractor_key") or info.get("extractor_key") or "unknown"
+    entry_item = entry.get("playlist_index") or 1
+    return ResolvedSource(
+        key=f"{extractor}:{media_id or source}:{entry_item}",
+        title=title,
+        slug=_slugify(title, media_id),
+        url=source,
+        browser=browser,
+        item=item,
+    )
 
-    return Media(_downloaded_file(folder), title, folder)
+
+def fetch(resolved: ResolvedSource, folder: Path) -> Media:
+    """Get the Media of a resolved Source: a URL is downloaded into folder, a file stays put."""
+    if resolved.path is not None:
+        return Media(resolved.path, resolved.title)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        print(f"Downloading: {resolved.title}", file=sys.stderr)
+        # yt-dlp skips a finished file and resumes a partial one, so reruns stay cheap.
+        options = _build_options(resolved.browser, resolved.item, str(folder / "source.%(ext)s"))
+        with YoutubeDL(options) as ydl:
+            ydl.download([resolved.url])
+    except DownloadError as error:
+        raise SourceError(_explain(error, resolved.browser)) from error
+    return Media(_downloaded_file(folder), resolved.title)
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _downloaded_file(folder: Path) -> Path:
