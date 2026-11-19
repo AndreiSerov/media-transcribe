@@ -44,7 +44,7 @@ Whisper needs the Metal GPU, and the sandbox of the Codex app and the ChatGPT ap
 - If Codex reports that the server failed to start, set `command` in `.codex/config.toml` to the absolute path from `which uv`: an app launched from the Dock may not have `~/.local/bin` on its PATH.
 - Claude Code, if you want it there too: `claude mcp add media-transcribe -- uv run --directory <repo> media-transcribe-mcp`.
 
-The tool is `transcribe(source, model, language, item, browser, out)` and returns the path of the Export `.txt`. A run takes minutes. `out` defaults to `transcripts` in the MCP server's working folder; an agent that needs the files in its workspace passes an absolute `out` there.
+The tool is `transcribe(source, model, language, item, browser, out, force)` and returns the path of the Export `.txt`. A run takes minutes, in a child process of the server that ends with it. `out` defaults to `transcripts` in the MCP server's working folder; an agent that needs the files in its workspace passes an absolute `out` there.
 
 ## Limits
 

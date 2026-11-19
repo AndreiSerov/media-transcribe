@@ -1,0 +1,50 @@
+"""A stand-in for the child-process entry. The `source` option picks what it does.
+
+ok, error, progress: print the lines a real child would. crash: log 25 lines and die with
+exit code 3, no result. wait: record the pids of itself and a grandchild in `out`/pids, then wait
+for the result like a long Run, with the real stdin watcher. ignore: as wait, but ignores
+SIGTERM and SIGHUP.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from media_transcribe import child
+
+options = json.loads(sys.argv[-1])
+mode = options["source"]
+
+
+def say(**line):
+    print(json.dumps(line), flush=True)
+
+
+if mode == "ok":
+    say(ok=True, path="/exports/done.txt")
+elif mode == "error":
+    say(ok=False, error="Whisper needs the Metal GPU")
+elif mode == "progress":
+    say(progress=0.5)
+    say(ok=True, path="/exports/done.txt")
+elif mode == "options":
+    say(ok=True, path=json.dumps(options, sort_keys=True))
+elif mode == "crash":
+    for number in range(25):
+        print(f"log line {number}", file=sys.stderr)
+    sys.exit(3)
+else:
+    if mode == "ignore":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    grandchild = subprocess.Popen(["sleep", "300"])
+    pids = Path(options["out"]) / "pids"
+    pids.parent.mkdir(parents=True, exist_ok=True)
+    pids.write_text(f"{os.getpid()} {grandchild.pid}")
+    threading.Thread(target=child._exit_on_stdin_eof, daemon=True).start()
+    time.sleep(300)

@@ -6,17 +6,12 @@ from typing import ClassVar
 
 import pytest
 
-from media_transcribe import sources, transcribe
+from media_transcribe import sources
 
 
 @pytest.fixture
 def has_ffmpeg(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name: f"/bin/{name}")
-
-
-@pytest.fixture(autouse=True)
-def forget_missing_metal(monkeypatch):
-    monkeypatch.setattr(transcribe, "_metal_missing", False)
 
 
 @pytest.fixture
