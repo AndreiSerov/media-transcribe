@@ -2,7 +2,10 @@
 
 import contextlib
 import sys
+import types
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Self
 
 from media_transcribe.errors import UserError
 from media_transcribe.transcript import Segment, Transcript
@@ -18,8 +21,17 @@ class TranscribeError(UserError):
     """Whisper could not run in this process."""
 
 
-def run(audio: Path, *, model: str, language: str | None) -> Transcript:
-    """Transcribe audio and return the Transcript. Nothing is written."""
+def run(
+    audio: Path,
+    *,
+    model: str,
+    language: str | None,
+    progress: Callable[[float], None] | None = None,
+) -> Transcript:
+    """Transcribe audio and return the Transcript. Nothing is written.
+
+    progress gets the fraction of the audio done, as Whisper moves through it.
+    """
     try:
         # Imported here because mlx-whisper takes seconds to load and --help should not wait.
         import mlx_whisper
@@ -33,7 +45,7 @@ def run(audio: Path, *, model: str, language: str | None) -> Transcript:
         ) from error
 
     # mlx-whisper prints the detected language to stdout, which is reserved for the Export path.
-    with contextlib.redirect_stdout(sys.stderr):
+    with contextlib.redirect_stdout(sys.stderr), _quiet_bars(progress):
         result = mlx_whisper.transcribe(
             str(audio),
             path_or_hf_repo=MODELS[model],
@@ -44,3 +56,57 @@ def run(audio: Path, *, model: str, language: str | None) -> Transcript:
         )
     segments = tuple(Segment(s["start"], s["end"], s["text"]) for s in result["segments"])
     return Transcript(segments, result["language"], model)
+
+
+def _forwarding_bar(progress: Callable[[float], None] | None) -> type:
+    """A stand-in for tqdm.tqdm that draws nothing and reports frames done over total."""
+
+    class Bar:
+        def __init__(self, *args: object, total: int | None = None, **kwargs: object) -> None:
+            self.total = total
+            self.done = 0
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def update(self, n: int = 1) -> None:
+            self.done += n
+            if progress is not None and self.total:
+                progress(min(self.done / self.total, 1.0))
+
+        def close(self) -> None:
+            return None
+
+    return Bar
+
+
+@contextlib.contextmanager
+def _quiet_bars(progress: Callable[[float], None] | None) -> Iterator[None]:
+    """Hide Whisper's and Hugging Face's own bars, and send Whisper's to progress.
+
+    mlx-whisper has no progress option: its module calls `tqdm.tqdm(total=frames)` and
+    `pbar.update(n)`, so the `tqdm` name in that module is swapped for the run. A test checks
+    that the hook point still exists. Hugging Face bars go off through its documented switch.
+    """
+    from huggingface_hub.utils import (
+        are_progress_bars_disabled,
+        disable_progress_bars,
+        enable_progress_bars,
+    )
+
+    module = sys.modules.get("mlx_whisper.transcribe")
+    original = getattr(module, "tqdm", None)
+    hf_were_off = are_progress_bars_disabled()
+    disable_progress_bars()
+    if module is not None:
+        module.tqdm = types.SimpleNamespace(tqdm=_forwarding_bar(progress))
+    try:
+        yield
+    finally:
+        if module is not None:
+            module.tqdm = original
+        if not hf_were_off:
+            enable_progress_bars()

@@ -22,7 +22,8 @@ RERESOLVE_AFTER_SECONDS = 600.0
 # A progress callback gets (stage, fraction). Stage is "download" (only for a URL) or
 # "transcribe"; a Run that reuses a Transcript reports nothing. Fraction is a float from 0 to 1,
 # or None while the stage has started but its size is unknown. Each stage ends with 1.0.
-# Whisper gives no fractions, so "transcribe" is only (None) at the start and 1.0 at the end.
+# "transcribe" fractions come from Whisper's own bar, so they follow the audio; the last one
+# is 1.0, and the end event after it may repeat it.
 Progress = Callable[[str, float | None], None]
 
 
@@ -156,7 +157,12 @@ def _transcribe(
         media = sources.fetch(resolved, folder)
     print(f"Transcribing with {model}: {media.path.name}", file=sys.stderr)
     report("transcribe", None)
-    transcript = transcribe.run(media.path, model=model, language=language)
+    transcript = transcribe.run(
+        media.path,
+        model=model,
+        language=language,
+        progress=lambda fraction: report("transcribe", fraction),
+    )
     report("transcribe", 1.0)
     stored = lib.store(resolved.key, source=source, title=media.title, transcript=transcript)
     if isinstance(resolved, sources.ResolvedUrl):

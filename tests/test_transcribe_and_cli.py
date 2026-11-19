@@ -189,3 +189,50 @@ def test_main_shows_no_bar_for_a_reused_transcript(has_ffmpeg, tmp_path, monkeyp
     err = capsys.readouterr().err
     assert "%" not in err
     assert "\r" not in err
+
+
+def test_installed_mlx_whisper_still_has_the_progress_bar_hook_point():
+    # transcribe.run swaps the `tqdm` name inside mlx_whisper.transcribe. Fail loudly if an
+    # upgrade moves the bar, so progress doesn't silently go back to start and end only.
+    import importlib
+    import inspect
+
+    module = importlib.import_module("mlx_whisper.transcribe")
+    source = inspect.getsource(module)
+    assert hasattr(module, "tqdm")
+    assert "tqdm.tqdm(" in source
+    assert "total=content_frames" in source
+    assert "pbar.update(" in source
+
+
+def test_run_forwards_whisper_bar_fractions_and_prints_nothing_itself(
+    tmp_path, monkeypatch, capsys
+):
+    import sys
+    import types
+
+    import tqdm as real_tqdm
+
+    seen_class = []
+
+    def whisper(path, **options):
+        # What mlx_whisper does: tqdm.tqdm(total=frames, unit="frames") and pbar.update(n).
+        seen_class.append(module.tqdm.tqdm)
+        with module.tqdm.tqdm(total=200, unit="frames", disable=False) as pbar:
+            pbar.update(50)
+            pbar.update(150)
+        return RESULT
+
+    module = types.SimpleNamespace(tqdm=real_tqdm)
+    monkeypatch.setitem(sys.modules, "mlx_whisper.transcribe", module)
+    fake_whisper(monkeypatch, whisper)
+    fractions = []
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"x")
+    transcribe.run(audio, model="tiny", language=None, progress=fractions.append)
+    out, err = capsys.readouterr()
+    assert fractions == [0.25, 1.0]
+    assert out == ""
+    assert "frames" not in err
+    assert seen_class[0] is not real_tqdm.tqdm
+    assert module.tqdm is real_tqdm  # restored
