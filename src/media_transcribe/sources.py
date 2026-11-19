@@ -78,6 +78,9 @@ def slug_of_key(key: str, title: str) -> str:
     """The Export name of a stored Transcript: what `resolve` gives the same Source."""
     if key.startswith("file:"):
         return _slugify(title, key.removeprefix("file:"))
+    if key.startswith("path:"):
+        # A path would be cut to its first 12 characters, which many files share.
+        return _slugify(title, hashlib.sha256(key.encode()).hexdigest())
     return _slugify(title, key.split(":", 1)[1].rsplit(":", 1)[0])
 
 
@@ -154,6 +157,14 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
         browser=browser,
         item=item,
     )
+
+
+def path_key(source: str) -> str:
+    """The Source key of a local file that no longer exists, known only by its path.
+
+    Shaped like a URL key (`path:<absolute path>:1`) so a parser splits it the same way.
+    """
+    return f"path:{Path(source).expanduser().absolute()}:1"
 
 
 def fetch(resolved: ResolvedSource, folder: Path) -> Media:

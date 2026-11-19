@@ -102,10 +102,21 @@ class Library:
         ).fetchone()
         return None if row is None else self._load(row)
 
-    def store(self, key: str, *, source: str, title: str, transcript: Transcript) -> Stored:
-        """Keep the Transcript, replacing one with the same Source key and model."""
+    def store(
+        self,
+        key: str,
+        *,
+        source: str,
+        title: str,
+        transcript: Transcript,
+        created_at: str | None = None,
+    ) -> Stored:
+        """Keep the Transcript, replacing one with the same Source key and model.
+
+        `created_at` is for an import that keeps the old date; a Run leaves it to now.
+        """
         duration = max((s.end for s in transcript.segments), default=0.0)
-        created_at = datetime.now(UTC).isoformat(timespec="seconds")
+        created_at = created_at or datetime.now(UTC).isoformat(timespec="seconds")
         with self._db:
             self._db.execute(
                 "delete from transcripts where source_key = ? and model = ?",

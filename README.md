@@ -48,6 +48,19 @@ uv run media-transcribe export file:<sha256> -m tiny
 
 `list` prints one tab-separated line per Transcript to stdout, newest first: Source key, title, date, duration and model. Neither command loads Whisper.
 
+### `import`
+
+```sh
+uv run media-transcribe import transcripts/
+```
+
+Moves the old Transcript folders (`<name>/transcript.json`, from before the Library) into the Library and leaves them in place, so you can check the result before deleting them. Each folder is reported on stderr, followed by a summary of imported, skipped and failed folders; nothing goes to stdout, and the exit code is 1 when any folder failed.
+
+- A URL Source gets its Source key from yt-dlp metadata, without downloading. The old folders didn't record `--item` or `--browser`, so Item 1 is assumed and a paid post that needs cookies fails and is reported.
+- A local Source gets the content-hash key when the file still exists, else a key made from its path (`path:<absolute path>:1`).
+- A folder whose Transcript is already in the Library (same Source key and model) is skipped with a line saying so, so importing twice adds nothing.
+- A folder without a readable `transcript.json` is reported and the import carries on.
+
 ## Agents in a sandbox
 
 Whisper needs the Metal GPU, and the sandbox of the Codex app and the ChatGPT app has none, so running the CLI from inside it fails. The MCP server `media-transcribe-mcp` runs on your Mac outside the sandbox and does the work for the agent.

@@ -1,11 +1,16 @@
 """Run a Source to its Transcript and an Export. The CLI and the MCP server both call this."""
 
+import json
+import re
 import shutil
 import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from media_transcribe import export, library, sources, transcribe
 from media_transcribe.errors import UserError
+from media_transcribe.transcript import Segment, Transcript
 
 # Media URLs in a resolved yt-dlp entry expire, so a Run that waited this long resolves again.
 RERESOLVE_AFTER_SECONDS = 600.0
@@ -130,3 +135,93 @@ def _transcribe(
     if isinstance(resolved, sources.ResolvedUrl):
         shutil.rmtree(folder, ignore_errors=True)
     return stored
+
+
+@dataclass(frozen=True)
+class ImportSummary:
+    imported: int
+    skipped: int
+    failed: int
+
+
+def import_folder(folder: Path) -> ImportSummary:
+    """Move the old Transcript folders under `folder` into the Library; leave them untouched.
+
+    An old folder is `<name>/transcript.json`; the text file beside it is not read. Each
+    folder is reported on stderr, a bad one does not stop the rest, and the summary is last.
+    """
+    if not folder.is_dir():
+        raise UserError(f"Not a folder: {folder}")
+    lib = library.open_library()
+    try:
+        # The folder itself may be one old Transcript folder.
+        if (folder / "transcript.json").exists():
+            folders = [folder]
+        else:
+            media = f"{lib.path.stem}-media"
+            folders = sorted(
+                p
+                for p in folder.iterdir()
+                if p.is_dir() and not p.name.startswith(".") and p.name != media
+            )
+        counts = {"imported": 0, "skipped": 0, "failed": 0}
+        for old in folders:
+            counts[_import_one(lib, old)] += 1
+    finally:
+        lib.close()
+    summary = ImportSummary(**counts)
+    print(
+        f"Import done: {summary.imported} imported, {summary.skipped} skipped, "
+        f"{summary.failed} failed",
+        file=sys.stderr,
+    )
+    return summary
+
+
+def _import_one(lib: library.Library, old: Path) -> str:
+    try:
+        source, title, transcript, created_at = _read_old(old)
+        key = _old_source_key(source)
+        if lib.find_model(key, transcript.model) is not None:
+            print(f"{old.name}: already in the Library, skipped", file=sys.stderr)
+            return "skipped"
+        lib.store(key, source=source, title=title, transcript=transcript, created_at=created_at)
+    except UserError as error:
+        print(f"{old.name}: {error}", file=sys.stderr)
+        return "failed"
+    print(f"{old.name}: imported as {key}", file=sys.stderr)
+    return "imported"
+
+
+def _old_source_key(source: str) -> str:
+    """The Source key of an old folder's Source, without downloading anything."""
+    if re.match(r"https?://", source) or Path(source).expanduser().is_file():
+        return sources.resolve(source).key
+    return sources.path_key(source)
+
+
+def _read_old(old: Path) -> tuple[str, str, Transcript, str]:
+    """Read source, title, Transcript and date from an old folder's transcript.json.
+
+    Both old shapes have these top-level fields: the whole Whisper result plus
+    source/title/model, and the later one of source/title/model/language/segments.
+    """
+    path = old / "transcript.json"
+    if not path.is_file():
+        raise UserError("no transcript.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        segments = tuple(Segment(s["start"], s["end"], s["text"]) for s in data["segments"])
+        source, model, language = data["source"], data["model"], data["language"]
+        if not all(isinstance(v, str) and v for v in (source, model, language)):
+            raise ValueError("source, model and language must be text")
+        title = data.get("title") or old.name
+        created = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise UserError(f"can't read transcript.json ({type(error).__name__}: {error})") from error
+    return (
+        source,
+        title,
+        Transcript(segments, language.lower(), model),
+        created.isoformat(timespec="seconds"),
+    )
