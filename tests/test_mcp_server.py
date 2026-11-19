@@ -266,3 +266,128 @@ def test_a_real_server_runs_a_real_child_pipeline_on_a_local_file(tmp_path):
     path = Path(reply["result"]["content"][0]["text"])
     assert path.parent == tmp_path / "out"
     assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
+
+
+async def slow_call(client, out, **extra):
+    arguments = {"source": "slow", "out": str(out)} | extra
+    return await client.call_tool("transcribe", arguments)
+
+
+def starts(out):
+    path = out / "starts"
+    return [int(pid) for pid in path.read_text().split()] if path.exists() else []
+
+
+def test_calls_for_the_same_run_share_one_child_and_get_the_same_path(tmp_path):
+    results = []
+
+    async def caller(client):
+        results.append((await slow_call(client, tmp_path)).content[0].text)
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(caller, client)
+            await anyio.to_thread.run_sync(wait_until, lambda: starts(tmp_path))
+            tg.start_soon(caller, client)
+            await anyio.sleep(0.3)
+            (tmp_path / "release").touch()
+
+    anyio.run(go)
+    assert results == ["/exports/slow.txt"] * 2
+    assert len(starts(tmp_path)) == 1
+
+
+def test_a_forced_call_joins_a_run_in_progress(tmp_path):
+    results = []
+
+    async def caller(client, **extra):
+        results.append((await slow_call(client, tmp_path, **extra)).content[0].text)
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(caller, client)
+            await anyio.to_thread.run_sync(wait_until, lambda: starts(tmp_path))
+            tg.start_soon(lambda: caller(client, force=True))
+            await anyio.sleep(0.3)
+            (tmp_path / "release").touch()
+
+    anyio.run(go)
+    assert results == ["/exports/slow.txt"] * 2
+    assert len(starts(tmp_path)) == 1
+
+
+def test_calls_that_differ_in_model_do_not_share_a_run(tmp_path):
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(lambda: slow_call(client, tmp_path))
+            tg.start_soon(lambda: slow_call(client, tmp_path, model="tiny"))
+            await anyio.to_thread.run_sync(wait_until, lambda: len(starts(tmp_path)) == 2)
+            (tmp_path / "release").touch()
+
+    anyio.run(go)
+    assert len(starts(tmp_path)) == 2
+
+
+def test_cancelling_one_of_two_waiting_calls_keeps_the_run_for_the_other(tmp_path):
+    results = []
+    pids = []
+
+    async def second(client):
+        results.append((await slow_call(client, tmp_path)).content[0].text)
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            with anyio.CancelScope() as first:
+                tg.start_soon(second, client)
+                await anyio.to_thread.run_sync(wait_until, lambda: starts(tmp_path))
+                pids.extend(starts(tmp_path))
+                async with anyio.create_task_group() as inner:
+                    inner.start_soon(lambda: slow_call(client, tmp_path))
+                    await anyio.sleep(0.3)
+                    inner.cancel_scope.cancel()
+            assert not first.cancel_called
+            await anyio.sleep(0.3)
+            assert alive(pids[0])
+            (tmp_path / "release").touch()
+
+    anyio.run(go)
+    assert results == ["/exports/slow.txt"]
+    assert len(starts(tmp_path)) == 1
+
+
+def test_cancelling_the_last_waiting_call_kills_the_child(tmp_path):
+    pids = []
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(lambda: slow_call(client, tmp_path))
+            tg.start_soon(lambda: slow_call(client, tmp_path))
+            await anyio.to_thread.run_sync(wait_until, lambda: starts(tmp_path))
+            pids.extend(starts(tmp_path))
+            await anyio.sleep(0.3)
+            tg.cancel_scope.cancel()
+
+    anyio.run(go)
+    assert wait_until(lambda: not alive(pids[0]))
+
+
+def test_a_finished_run_is_forgotten_so_the_next_identical_call_starts_a_child(tmp_path):
+    (tmp_path / "release").touch()
+    for _ in range(2):
+        assert call("transcribe", {"source": "slow", "out": str(tmp_path)}).content[0].text
+    assert len(starts(tmp_path)) == 2
+
+
+def test_a_call_returns_while_another_run_is_in_progress(tmp_path):
+    results = []
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(lambda: slow_call(client, tmp_path))
+            await anyio.to_thread.run_sync(wait_until, lambda: starts(tmp_path))
+            with anyio.fail_after(5):
+                results.append(await client.call_tool("transcribe", {"source": "ok"}))
+            (tmp_path / "release").touch()
+
+    anyio.run(go)
+    assert results[0].content[0].text == "/exports/done.txt"
