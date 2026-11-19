@@ -5,6 +5,7 @@ description = "Transcribe audio from Boosty, YouTube, podcasts and local files o
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "huggingface-hub>=2.4.0",
     "mcp>=2.3.0",
     "mlx-whisper>=0.4.3",
     "yt-dlp[default]>=2026.10.26",
@@ -75,6 +76,21 @@ source_modules = [
     "media_transcribe.export",
 ]
 forbidden_modules = ["mlx_whisper"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only transcribe talks to huggingface_hub"
+type = "forbidden"
+source_modules = [
+    "media_transcribe.cli",
+    "media_transcribe.pipeline",
+    "media_transcribe.mcp_server",
+    "media_transcribe.child",
+    "media_transcribe.sources",
+    "media_transcribe.library",
+    "media_transcribe.export",
+]
+forbidden_modules = ["huggingface_hub"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]

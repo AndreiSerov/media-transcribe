@@ -246,3 +246,12 @@ def test_newest_downloaded_file_is_returned(tmp_path, ytdlp):
     old.write_bytes(b"x")
     os.utime(old, (1, 1))
     assert fetch("https://example.com/x", tmp_path).path.name == "source.m4a"
+
+
+def test_download_without_a_size_reports_none_once(tmp_path, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    ytdlp.progress = [{"status": "downloading", "downloaded_bytes": n} for n in (10, 20, 30)]
+    seen = []
+    resolved = sources.resolve("https://youtu.be/nBVuemyrMgE")
+    sources.fetch(resolved, tmp_path / "w", seen.append)
+    assert seen == [None]

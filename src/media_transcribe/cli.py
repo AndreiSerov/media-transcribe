@@ -43,24 +43,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 class Bar:
-    """One progress line on stderr, redrawn in place. Each stage ends its line at 100%."""
+    """One progress line per stage on stderr, redrawn in place and ended at 100%.
+
+    A stage that has only started (fraction None) draws nothing, so the status line the
+    pipeline prints next comes first and the bar follows it. A finished stage ignores later
+    events, and an unchanged line is not drawn again.
+    """
 
     WIDTH = 24
 
     def __init__(self) -> None:
         self.open = False
+        self._finished: set[str] = set()
+        self._last = ""
 
     def __call__(self, stage: str, fraction: float | None) -> None:
-        if fraction is None:
-            line = f"{stage} ..."
-        else:
-            filled = int(fraction * self.WIDTH)
-            bar = "#" * filled + "-" * (self.WIDTH - filled)
-            line = f"{stage} [{bar}] {int(fraction * 100):3d}%"
-        # A stage that has only started gets its own line, so messages that follow don't land on it.
-        finished = fraction is None or fraction == 1.0
-        print(f"\r{line}", end="\n" if finished else "", file=sys.stderr, flush=True)
-        self.open = not finished
+        if fraction is None or stage in self._finished:
+            return
+        filled = int(fraction * self.WIDTH)
+        bar = "#" * filled + "-" * (self.WIDTH - filled)
+        line = f"{stage} [{bar}] {int(fraction * 100):3d}%"
+        done = fraction >= 1.0
+        if line != self._last:
+            print(f"\r{line}", end="\n" if done else "", file=sys.stderr, flush=True)
+            self._last = line
+        self.open = not done
+        if done:
+            self._finished.add(stage)
 
     def close(self) -> None:
         """End an unfinished line, so a message that follows starts on its own line."""
@@ -161,9 +170,8 @@ def _run(argv: list[str]) -> int:
             force=args.force,
             progress=bar,
         )
-    except UserError:
+    finally:
         bar.close()
-        raise
     print(path)
     return 0
 

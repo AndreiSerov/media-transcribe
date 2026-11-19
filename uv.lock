@@ -1081,6 +1081,7 @@ name = "media-transcribe"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "huggingface-hub" },
     { name = "mcp" },
     { name = "mlx-whisper" },
     { name = "yt-dlp", extra = ["default"] },
@@ -1095,6 +1096,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "huggingface-hub", specifier = ">=2.4.0" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "mlx-whisper", specifier = ">=0.4.3" },
     { name = "yt-dlp", extras = ["default"], specifier = ">=2026.10.26" },

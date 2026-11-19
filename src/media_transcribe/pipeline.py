@@ -1,11 +1,12 @@
 """Run a Source to its Transcript and an Export. The CLI and the MCP server both call this."""
 
+import contextlib
 import json
 import math
 import shutil
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -23,7 +24,7 @@ RERESOLVE_AFTER_SECONDS = 600.0
 # "transcribe"; a Run that reuses a Transcript reports nothing. Fraction is a float from 0 to 1,
 # or None while the stage has started but its size is unknown. Each stage ends with 1.0.
 # "transcribe" fractions come from Whisper's own bar, so they follow the audio; the last one
-# is 1.0, and the end event after it may repeat it.
+# is 1.0, and the end event is sent once.
 Progress = Callable[[str, float | None], None]
 
 
@@ -138,6 +139,21 @@ def _resolve_again(
     return fresh
 
 
+@contextlib.contextmanager
+def _stage(report: Progress, name: str) -> Iterator[Callable[[float | None], None]]:
+    """Report the start of a stage, pass its fractions on, and end it with 1.0 once."""
+    last: list[float | None] = [None]
+
+    def update(fraction: float | None) -> None:
+        last[0] = fraction
+        report(name, fraction)
+
+    report(name, None)
+    yield update
+    if last[0] != 1.0:
+        report(name, 1.0)
+
+
 def _transcribe(
     lib: library.Library,
     resolved: sources.ResolvedSource,
@@ -150,20 +166,13 @@ def _transcribe(
     folder = lib.path.with_name(f"{lib.path.stem}-media") / resolved.slug
     report = progress or (lambda stage, fraction: None)
     if isinstance(resolved, sources.ResolvedUrl):
-        report("download", None)
-        media = sources.fetch(resolved, folder, lambda fraction: report("download", fraction))
-        report("download", 1.0)
+        with _stage(report, "download") as update:
+            media = sources.fetch(resolved, folder, update)
     else:
         media = sources.fetch(resolved, folder)
     print(f"Transcribing with {model}: {media.path.name}", file=sys.stderr)
-    report("transcribe", None)
-    transcript = transcribe.run(
-        media.path,
-        model=model,
-        language=language,
-        progress=lambda fraction: report("transcribe", fraction),
-    )
-    report("transcribe", 1.0)
+    with _stage(report, "transcribe") as update:
+        transcript = transcribe.run(media.path, model=model, language=language, progress=update)
     stored = lib.store(resolved.key, source=source, title=media.title, transcript=transcript)
     if isinstance(resolved, sources.ResolvedUrl):
         shutil.rmtree(folder, ignore_errors=True)

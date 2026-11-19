@@ -260,12 +260,20 @@ def fetch(
 
 
 def _hook(progress: Callable[[float | None], None]) -> Callable[[dict], None]:
+    unknown_sent = False
+
     def hook(update: dict) -> None:
+        nonlocal unknown_sent
         # "finished" is per file (video and audio come apart), so only the caller knows the end.
         if update.get("status") == "downloading":
             total = update.get("total_bytes") or update.get("total_bytes_estimate")
             done = update.get("downloaded_bytes")
-            progress(min(done / total, 1.0) if total and done is not None else None)
+            if total and done is not None:
+                progress(min(done / total, 1.0))
+            elif not unknown_sent:
+                # Once is enough: it says the size is unknown, and a call per block would flood.
+                unknown_sent = True
+                progress(None)
 
     return hook
 
