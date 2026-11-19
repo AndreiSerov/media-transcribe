@@ -77,7 +77,7 @@ The CLI gains `export`, `list`, `import` and `--force`, and shows a progress bar
 
 ## Implementation Decisions
 
-**Layers**, checked by import-linter: `cli | mcp_server` → `pipeline` (with its child-process entry) → `sources | transcribe | library | export` → `errors` and the Transcript value type. yt-dlp only in `sources`, mlx-whisper only in `transcribe`, sqlite only in `library`, `mcp` and `mcp_types` only in `mcp_server`.
+**Layers**, checked by import-linter: `cli | mcp_server | child` (the child-process entry is an entry point like `cli`) → `pipeline` → `sources | transcribe | library | export` → `errors` and the Transcript value type. yt-dlp only in `sources`, mlx-whisper only in `transcribe`, sqlite only in `library`, `mcp` and `mcp_types` only in `mcp_server`.
 
 **Source module.** The interface becomes two steps. Resolve a Source without downloading: Source key, title and what is needed to fetch it; for a URL from yt-dlp metadata (extractor, media id, Item), for a local file from a content hash (SHA-256, the key carrying a short prefix that says it's a file). Then fetch the Media for a resolved Source into a work folder, or use the local file in place. `SourceError` stays the user-facing error. Download progress comes from yt-dlp's progress hooks.
 
