@@ -11,3 +11,4 @@
 - [ ] Two real Pipeline processes on one Library and one Source: one runs the fake Whisper, the other waits and returns the stored Transcript without calling Whisper.
 - [ ] A process killed while holding the lock leaves it free for the next Run.
 - [ ] A reused Transcript (found before locking) never takes the lock.
+- [ ] A Run that waited for the lock longer than 10 minutes resolves its Source again before fetching, because the media URLs in a resolved yt-dlp entry expire (YouTube's after a few hours, and a 403 was seen once). If the Source key changed in between, the Run says so on stderr and uses the new resolution.
