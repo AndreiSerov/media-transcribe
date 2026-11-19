@@ -5,13 +5,16 @@ child process (`media_transcribe.child`), so this server never imports Whisper, 
 inside a Run, and leaves no child behind when it dies.
 """
 
+import asyncio
 import collections
+import dataclasses
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 
 import anyio
 import anyio.abc
@@ -21,8 +24,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 from media_transcribe import transcribe
 
 server = MCPServer("media-transcribe")
-# One run at a time: they share the GPU, and a retried call must not start a second run.
-_one_run = anyio.CapacityLimiter(1)
 # The seam: the command that starts a child, to which the options are appended as one JSON
 # argument. Tests replace it with a stub script.
 CHILD_COMMAND = [sys.executable, "-m", "media_transcribe.child"]
@@ -35,7 +36,7 @@ _STDERR_LINES = 20
         "Transcribe a Source, a URL (YouTube, Boosty, podcast, RSS feed) or a local media "
         "path, with Whisper on this Mac and return the absolute path of the Export "
         "`.txt`. A run takes minutes. Runs queue and go one at a time, and "
-        "a retry does not stop an earlier run. The Export lands in `out`, which defaults to a "
+        "a retry joins an earlier run for the same Source instead of starting another. The Export lands in `out`, which defaults to a "
         "`transcripts` folder in the MCP server's working folder; pass an absolute `out` "
         "inside your workspace if you need to read the files there. `force` transcribes "
         "again even when the Library already holds the Transcript."
@@ -61,8 +62,69 @@ async def transcribe_source(
         "browser": browser,
         "force": force,
     }
-    async with _one_run:
-        return await _run_child(options)
+    key = (source, model, language, item, options["out"])
+    return await _join_or_start(key, options)
+
+
+@dataclasses.dataclass(eq=False)
+class _Run:
+    """One Run in progress, shared by every call with the same key.
+
+    The child is driven by a task of its own, so the call that started it can go away while
+    others still wait. `listeners` is the fan-out of the child's progress events: each waiting
+    call may add a callback, which is how a joined call receives events too.
+    """
+
+    key: tuple
+    done: anyio.Event = dataclasses.field(default_factory=anyio.Event)
+    waiters: int = 0
+    path: str | None = None
+    error: BaseException | None = None
+    task: asyncio.Task | None = None
+    listeners: list[Callable[[dict], None]] = dataclasses.field(default_factory=list)
+
+    def publish(self, event: dict) -> None:
+        for listener in list(self.listeners):
+            listener(event)
+
+
+_runs: dict[tuple, _Run] = {}
+
+
+async def _join_or_start(key: tuple, options: dict) -> str:
+    run = _runs.get(key)
+    if run is None:
+        run = _runs[key] = _Run(key)
+        run.task = asyncio.create_task(_drive(run, options))
+    run.waiters += 1
+    try:
+        await run.done.wait()
+    finally:
+        run.waiters -= 1
+        if run.waiters == 0 and not run.done.is_set():
+            # The last call left: forget the Run now, so a new call starts its own, and stop it.
+            if _runs.get(key) is run:
+                del _runs[key]
+            assert run.task is not None
+            run.task.cancel()
+            # Leave only once the child's group is dead.
+            with anyio.CancelScope(shield=True):
+                await run.done.wait()
+    if run.error is not None:
+        raise run.error
+    assert run.path is not None
+    return run.path
+
+
+async def _drive(run: _Run, options: dict) -> None:
+    try:
+        run.path = await _run_child(options, run.publish)
+    except Exception as error:  # noqa: BLE001 - handed to every waiting call
+        run.error = error
+    finally:
+        if _runs.get(run.key) is run:
+            del _runs[run.key]
+        run.done.set()
 
 
 _LINE_BREAK = re.compile(rb"[\r\n]")
@@ -92,7 +154,7 @@ async def _lines(stream: anyio.abc.ByteReceiveStream, *, keep: int | None = None
         yield bytes(buffer).decode(errors="replace")
 
 
-async def _run_child(options: dict) -> str:
+async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
     result: dict | None = None
     tail: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES)
     try:
@@ -113,9 +175,12 @@ async def _run_child(options: dict) -> str:
                 event = json.loads(line)
             except ValueError:
                 continue
-            # Other lines are progress events.
-            if isinstance(event, dict) and "ok" in event:
+            if not isinstance(event, dict):
+                continue
+            if "ok" in event:
                 result = event
+            else:
+                publish(event)
 
     async def read_stderr() -> None:
         async for line in _lines(process.stderr, keep=_PARTIAL_LINE_BYTES):

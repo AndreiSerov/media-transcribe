@@ -2,7 +2,8 @@
 
 ok, error, progress: print the lines a real child would. crash: log 25 lines and die with
 exit code 3, no result. wait: record the pids of itself and a grandchild in `out`/pids, then wait
-for the result like a long Run, with the real stdin watcher. ignore: as wait, but ignores
+for the result like a long Run, with the real stdin watcher. slow: append its pid to `out`/starts,
+then return the result once `out`/release exists. ignore: as wait, but ignores
 SIGTERM and SIGHUP.
 """
 
@@ -44,6 +45,14 @@ elif mode == "bigline":
     sys.stderr.write("x" * 5_000_000)
     sys.stderr.flush()
     sys.exit(2)
+elif mode == "slow":
+    out = Path(options["out"])
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "starts").open("a") as starts:
+        starts.write(f"{os.getpid()}\n")
+    while not (out / "release").exists():
+        time.sleep(0.02)
+    say(ok=True, path="/exports/slow.txt")
 else:
     grandchild = subprocess.Popen(["sleep", "300"])
     pids = Path(options["out"]) / "pids"
