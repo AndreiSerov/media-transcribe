@@ -1,6 +1,6 @@
 # The Library is one SQLite database, and Transcripts are no longer files
 
-Transcripts live in one SQLite Library, keyed by Source key (yt-dlp's extractor, media id and Item for a URL, the content hash for a local file), so the same Source never runs Whisper twice whatever URL form or file name it comes with, and segments are rows ready for vector search later. The `.txt` and `.json` a Run returns are Exports written from the Library, so files stay usable in editors, the clipboard skill and agents, while the Library is the only source of truth.
+Transcripts live in one SQLite Library, keyed by Source key (yt-dlp's extractor, media id and Item for a URL, the content hash for a local file, or, for an imported local file that no longer exists or was recorded relative, its path as `path:<path>:1`), so the same Source never runs Whisper twice whatever URL form or file name it comes with, and segments are rows ready for vector search later. The `.txt` and `.json` a Run returns are Exports written from the Library, so files stay usable in editors, the clipboard skill and agents, while the Library is the only source of truth.
 
 ## Considered Options
 

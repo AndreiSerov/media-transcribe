@@ -1,11 +1,12 @@
 """Run a Source to its Transcript and an Export. The CLI and the MCP server both call this."""
 
 import json
-import re
+import math
 import shutil
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 
 from media_transcribe import export, library, sources, transcribe
@@ -67,10 +68,16 @@ def export_stored(
     A Source is resolved for its key only (no download); a Source key needs no network.
     Without a model the newest Transcript of the key is exported.
     """
-    key = target if sources.is_key(target) else sources.resolve(target, browser, item).key
+    if sources.is_key(target):
+        key, slug = target, None
+    else:
+        resolved = sources.resolve(target, browser, item)
+        key, slug = resolved.key, resolved.slug
     lib = library.open_library()
     try:
         stored = lib.find_model(key, model)
+        # One Export per Source: name it as a Run does, after the newest title stored.
+        newest = lib.find_model(key, None)
     finally:
         lib.close()
     if stored is None:
@@ -78,7 +85,8 @@ def export_stored(
         raise UserError(
             f"No Transcript{which} is stored for {key}. Run `media-transcribe <Source>` first."
         )
-    return _write_export(stored, out, sources.slug_of_key(key, stored.title), with_json)
+    slug = slug or sources.slug_of_key(key, newest.title)
+    return _write_export(stored, out, slug, with_json)
 
 
 def list_transcripts() -> list[library.Stored]:
@@ -137,6 +145,12 @@ def _transcribe(
     return stored
 
 
+class Outcome(Enum):
+    IMPORTED = "imported"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
 @dataclass(frozen=True)
 class ImportSummary:
     imported: int
@@ -144,7 +158,7 @@ class ImportSummary:
     failed: int
 
 
-def import_folder(folder: Path) -> ImportSummary:
+def import_folder(folder: Path, *, browser: str | None = None) -> ImportSummary:
     """Move the old Transcript folders under `folder` into the Library; leave them untouched.
 
     An old folder is `<name>/transcript.json`; the text file beside it is not read. Each
@@ -164,12 +178,10 @@ def import_folder(folder: Path) -> ImportSummary:
                 for p in folder.iterdir()
                 if p.is_dir() and not p.name.startswith(".") and p.name != media
             )
-        counts = {"imported": 0, "skipped": 0, "failed": 0}
-        for old in folders:
-            counts[_import_one(lib, old)] += 1
+        outcomes = [_import_one(lib, old, browser) for old in folders]
     finally:
         lib.close()
-    summary = ImportSummary(**counts)
+    summary = ImportSummary(*(outcomes.count(outcome) for outcome in Outcome))
     print(
         f"Import done: {summary.imported} imported, {summary.skipped} skipped, "
         f"{summary.failed} failed",
@@ -178,26 +190,33 @@ def import_folder(folder: Path) -> ImportSummary:
     return summary
 
 
-def _import_one(lib: library.Library, old: Path) -> str:
+def _import_one(lib: library.Library, old: Path, browser: str | None) -> Outcome:
     try:
         source, title, transcript, created_at = _read_old(old)
-        key = _old_source_key(source)
+        key = sources.resolve_old(source, old.name, browser)
         if lib.find_model(key, transcript.model) is not None:
             print(f"{old.name}: already in the Library, skipped", file=sys.stderr)
-            return "skipped"
+            return Outcome.SKIPPED
         lib.store(key, source=source, title=title, transcript=transcript, created_at=created_at)
     except UserError as error:
         print(f"{old.name}: {error}", file=sys.stderr)
-        return "failed"
+        return Outcome.FAILED
     print(f"{old.name}: imported as {key}", file=sys.stderr)
-    return "imported"
+    return Outcome.IMPORTED
 
 
-def _old_source_key(source: str) -> str:
-    """The Source key of an old folder's Source, without downloading anything."""
-    if re.match(r"https?://", source) or Path(source).expanduser().is_file():
-        return sources.resolve(source).key
-    return sources.path_key(source)
+def _old_segment(raw: dict) -> Segment:
+    start, end, text = raw["start"], raw["end"], raw["text"]
+    for time_ in (start, end):
+        if (
+            isinstance(time_, bool)
+            or not isinstance(time_, int | float)
+            or not math.isfinite(time_)
+        ):
+            raise ValueError("segment times must be numbers")
+    if not isinstance(text, str):
+        raise TypeError("segment text must be a string")
+    return Segment(start, end, text)
 
 
 def _read_old(old: Path) -> tuple[str, str, Transcript, str]:
@@ -211,7 +230,7 @@ def _read_old(old: Path) -> tuple[str, str, Transcript, str]:
         raise UserError("no transcript.json")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        segments = tuple(Segment(s["start"], s["end"], s["text"]) for s in data["segments"])
+        segments = tuple(_old_segment(s) for s in data["segments"])
         source, model, language = data["source"], data["model"], data["language"]
         if not all(isinstance(v, str) and v for v in (source, model, language)):
             raise ValueError("source, model and language must be text")

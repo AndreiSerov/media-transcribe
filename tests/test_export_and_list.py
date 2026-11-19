@@ -1,4 +1,6 @@
+import copy
 import hashlib
+import time
 from pathlib import Path
 
 import pytest
@@ -159,3 +161,49 @@ def test_a_key_made_by_resolve_is_what_export_accepts(has_ffmpeg, tmp_path, monk
     pipeline.run(WATCH, tmp_path / "seed", model="tiny")
     path = pipeline.export_stored(key, tmp_path / "out", with_json=False)
     assert path.name.endswith("-nBVuemyrMgE.txt")
+
+
+def test_export_of_a_source_uses_todays_slug_so_one_source_keeps_one_export(
+    has_ffmpeg, tmp_path, monkeypatch, capsys, ytdlp
+):
+    ytdlp.result = load("youtube-video.json")
+    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+    pipeline.run(WATCH, tmp_path / "seed", model="tiny")
+    renamed = copy.deepcopy(ytdlp.result)
+    renamed["title"] = "A new title"
+    ytdlp.result = renamed
+    turbo = pipeline.run(WATCH, tmp_path / "out", model="turbo")
+    capsys.readouterr()
+    assert cli.main(["export", WATCH, "-m", "tiny", "-o", str(tmp_path / "out")]) == 0
+    assert Path(capsys.readouterr().out.strip()) == turbo
+    key = sources.resolve(WATCH).key
+    assert cli.main(["export", key, "-m", "tiny", "-o", str(tmp_path / "out")]) == 0
+    assert Path(capsys.readouterr().out.strip()) == turbo
+
+
+def test_list_shows_the_local_date(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        lib = library.open_library()
+        lib.store(
+            "path:/a.mp3:1",
+            source="/a.mp3",
+            title="a",
+            transcript=library.Transcript((), "en", "tiny"),
+            created_at="2026-01-01T23:30:00+00:00",
+        )
+        lib.close()
+        cli.main(["list"])
+        assert capsys.readouterr().out.split("\t")[2] == "2026-01-02"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_help_names_the_other_commands(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    out = capsys.readouterr().out
+    for command in ("export", "list", "import"):
+        assert command in out

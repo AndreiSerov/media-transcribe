@@ -1,9 +1,11 @@
+import copy
 import json
 from pathlib import Path
 
+import pytest
 from support import RESULT, fail_import, fake_whisper, load
 
-from media_transcribe import cli, library, pipeline
+from media_transcribe import cli, library, pipeline, sources
 
 WATCH = "https://www.youtube.com/watch?v=nBVuemyrMgE"
 
@@ -67,7 +69,7 @@ def test_an_old_url_folder_is_imported_by_its_metadata_key_and_a_later_run_reuse
 ):
     ytdlp.result = load("youtube-video.json")
     old = tmp_path / "old"
-    old_folder(old, "salt", old_whisper_json(WATCH, "Is salt", model="turbo"))
+    old_folder(old, "Is-salt-nBVuemyrMgE", old_whisper_json(WATCH, "Is salt", model="turbo"))
     asked = fail_import(monkeypatch, "Whisper must not be imported")
     assert cli.main(["import", str(old)]) == 0
     err = capsys.readouterr().err
@@ -151,11 +153,11 @@ def test_a_source_that_yt_dlp_cannot_resolve_fails_only_its_folder(tmp_path, cap
 
     ytdlp.error = DownloadError("ERROR: Video unavailable")
     old = tmp_path / "old"
-    old_folder(old, "gone", slim_json(WATCH))
+    old_folder(old, "gone-nBVuemyrMgE", slim_json(WATCH))
     old_folder(old, "kept", slim_json("/gone/call.mp3"))
     assert cli.main(["import", str(old)]) == 1
     err = capsys.readouterr().err
-    assert "gone: Video unavailable" in err
+    assert "gone-nBVuemyrMgE: Video unavailable" in err
     assert "1 imported, 0 skipped, 1 failed" in err
 
 
@@ -180,3 +182,128 @@ def test_the_librarys_own_media_folder_is_not_reported(tmp_path, capsys, library
     old_folder(old, "call", slim_json("/gone/call.mp3"))
     assert cli.main(["import", str(old)]) == 0
     assert "1 imported, 0 skipped, 0 failed" in capsys.readouterr().err
+
+
+FEED = "https://feeds.npr.org/510318/podcast.xml"
+
+
+def feed_with(*newer_ids):
+    """Today's feed: new episodes first, then the recorded one at the position it has now."""
+    feed = load("podcast-feed-item-2.json")
+    ep2 = feed["entries"][0]
+    entries = []
+    for number, id_ in enumerate(newer_ids, start=1):
+        newer = copy.deepcopy(ep2)
+        newer.update(id=id_, title=f"Newer {number}", playlist_index=number)
+        entries.append(newer)
+    ep2["playlist_index"] = len(entries) + 1
+    feed["entries"] = [*entries, ep2]
+    return feed, ep2
+
+
+def old_ep2_folder(old):
+    ep2 = load("podcast-feed-item-2.json")["entries"][0]
+    return old_folder(
+        old,
+        sources._slugify(ep2["title"], ep2["id"]),
+        {
+            "source": FEED,
+            "title": ep2["title"],
+            "model": "turbo",
+            "language": "en",
+            "segments": [{"start": 0.0, "end": 1.0, "text": " Episode two."}],
+        },
+    )
+
+
+def test_an_old_feed_folder_of_item_2_is_not_keyed_as_todays_item_1(
+    has_ffmpeg, tmp_path, monkeypatch, capsys, ytdlp
+):
+    old = tmp_path / "old"
+    old_ep2_folder(old)
+    feed = load("podcast-feed-item-2.json")
+    newer = copy.deepcopy(feed["entries"][0])
+    newer.update(id="0a1b2c3d-newer-episode", title="A newer episode", playlist_index=1)
+    feed["entries"] = [newer]
+    ytdlp.result = feed
+    assert cli.main(["import", str(old)]) == 1
+    assert "1 imported" not in capsys.readouterr().err
+    assert library.open_library().list() == []
+    calls = []
+    fake_whisper(monkeypatch, lambda path, **o: calls.append(path) or RESULT)
+    pipeline.run(FEED, tmp_path / "out", model="turbo")
+    assert calls != []
+
+
+def test_an_old_feed_folder_is_stored_under_the_entry_that_matches_its_id(tmp_path, capsys, ytdlp):
+    old = tmp_path / "old"
+    old_ep2_folder(old)
+    ytdlp.result, ep2 = feed_with("0a1b2c3d-newer-episode")
+    assert cli.main(["import", str(old)]) == 0
+    [stored] = library.open_library().list()
+    assert stored.key == f"Generic:{ep2['id']}:2"
+
+
+def test_an_old_folder_whose_id_matches_two_entries_fails(tmp_path, capsys, ytdlp):
+    old = tmp_path / "old"
+    old_ep2_folder(old)
+    ytdlp.result, ep2 = feed_with("x-newer")
+    twin = copy.deepcopy(ep2)
+    twin["playlist_index"] = 3
+    ytdlp.result["entries"].append(twin)
+    assert cli.main(["import", str(old)]) == 1
+    assert "more than one" in capsys.readouterr().err
+    assert library.open_library().list() == []
+
+
+def test_null_segment_times_fail_only_that_folder(tmp_path, capsys):
+    old = tmp_path / "old"
+    bad = {"start": None, "end": None, "text": "x"}
+    old_folder(old, "a", {**slim_json("/gone/a.mp3"), "segments": [bad]})
+    old_folder(old, "b", slim_json("/gone/b.mp3"))
+    assert cli.main(["import", str(old)]) == 1
+    err = capsys.readouterr().err
+    assert "a: can't read transcript.json" in err
+    assert "1 imported, 0 skipped, 1 failed" in err
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        {"start": True, "end": 1.0, "text": "x"},
+        {"start": 0.0, "end": 1.0, "text": None},
+        {"start": 0.0, "end": float("nan"), "text": "x"},
+        "text",
+    ],
+)
+def test_malformed_segments_fail_their_folder(segment, tmp_path, capsys):
+    old = tmp_path / "old"
+    old_folder(old, "a", {**slim_json("/gone/a.mp3"), "segments": [segment]})
+    assert cli.main(["import", str(old)]) == 1
+    assert "0 imported, 0 skipped, 1 failed" in capsys.readouterr().err
+
+
+def test_a_relative_recorded_source_is_never_hashed(tmp_path, monkeypatch, capsys):
+    here = tmp_path / "cwd"
+    here.mkdir()
+    (here / "call.mp3").write_bytes(b"x")
+    monkeypatch.chdir(here)
+    old = tmp_path / "old"
+    old_folder(old, "call", slim_json("call.mp3"))
+    assert cli.main(["import", str(old)]) == 0
+    err = capsys.readouterr().err
+    assert "relative" in err
+    [stored] = library.open_library().list()
+    assert stored.key == "path:call.mp3:1"
+
+
+def test_cookies_reach_yt_dlp_only_with_the_browser_flag(tmp_path, capsys, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    old = tmp_path / "old"
+    old_folder(old, "Is-salt-nBVuemyrMgE", slim_json(WATCH))
+    cli.main(["import", str(old)])
+    assert not any("cookiesfrombrowser" in o for o in ytdlp.built)
+    ytdlp.built.clear()
+    cli.main(["import", str(old), "--browser", "firefox"])
+    assert ytdlp.built
+    assert all(o.get("cookiesfrombrowser") == ("firefox",) for o in ytdlp.built)

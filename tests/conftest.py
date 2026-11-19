@@ -40,7 +40,16 @@ def ytdlp(monkeypatch):
             Fake.extractions.append(download)
             if Fake.error:
                 raise Fake.error
-            return copy.deepcopy(Fake.result)
+            result = copy.deepcopy(Fake.result)
+            wanted = self.options.get("playlist_items")
+            if wanted and not self.options.get("extract_flat") and "entries" in result:
+                # Like yt-dlp: only the asked-for position of the list comes back.
+                chosen = [
+                    e for e in result["entries"] if e and str(e.get("playlist_index")) == wanted
+                ]
+                if chosen:
+                    result["entries"] = chosen
+            return result
 
         def process_ie_result(self, entry, download):
             assert download is True

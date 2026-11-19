@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from media_transcribe import export, pipeline, transcribe
@@ -12,6 +13,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="media-transcribe",
         description="Transcribe a Boosty post, YouTube video, podcast episode or local file.",
+        epilog=(
+            "other commands (each has --help; a Source with such a name is passed as ./name):\n"
+            "  media-transcribe export <Source or Source key>   write an Export without a Run\n"
+            "  media-transcribe list                            list the stored Transcripts\n"
+            "  media-transcribe import <folder>                 move old Transcript folders in"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("source", help="URL (including a podcast RSS feed) or local file")
     parser.add_argument("-o", "--out", type=Path, default=Path("transcripts"), help="Export folder")
@@ -73,7 +81,7 @@ def _list(argv: list[str]) -> int:
         fields = (
             stored.key,
             stored.title,
-            stored.created_at[:10],
+            datetime.fromisoformat(stored.created_at).astimezone().date().isoformat(),
             export.stamp(stored.duration),
             stored.transcript.model,
         )
@@ -87,14 +95,18 @@ def _import(argv: list[str]) -> int:
         description="Move old Transcript folders into the Library, leaving the folders in place.",
     )
     parser.add_argument("folder", type=Path, help="a folder of old Transcript folders")
-    summary = pipeline.import_folder(parser.parse_args(argv).folder)
+    parser.add_argument(
+        "--browser", help="read this browser's cookies to resolve paid Sources; off unless set"
+    )
+    args = parser.parse_args(argv)
+    summary = pipeline.import_folder(args.folder, browser=args.browser)
     return 1 if summary.failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     try:
-        # A Source can't be named like a command; pass it as ./list.
+        # A Source can't be named like a command (export, list, import); pass it as ./name.
         if argv and argv[0] == "export":
             return _export(argv[1:])
         if argv and argv[0] == "import":
