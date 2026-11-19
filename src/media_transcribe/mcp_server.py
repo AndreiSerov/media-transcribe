@@ -22,9 +22,9 @@ _one_run = anyio.CapacityLimiter(1)
     name="transcribe",
     description=(
         "Transcribe a Source, a URL (YouTube, Boosty, podcast, RSS feed) or a local media "
-        "path, with Whisper on this Mac and return the absolute path of transcript.txt, with "
-        "transcript.json beside it. A run takes minutes. Runs queue and go one at a time, and "
-        "a retry does not stop an earlier run. The files land in `out`, which defaults to a "
+        "path, with Whisper on this Mac and return the absolute path of the Export "
+        "`.txt`. A run takes minutes. Runs queue and go one at a time, and "
+        "a retry does not stop an earlier run. The Export lands in `out`, which defaults to a "
         "`transcripts` folder in the MCP server's working folder; pass an absolute `out` "
         "inside your workspace if you need to read the files there."
     ),

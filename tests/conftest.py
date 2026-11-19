@@ -69,3 +69,11 @@ def ytdlp(monkeypatch):
     Fake.partial = False
     monkeypatch.setattr(sources, "YoutubeDL", Fake)
     return Fake
+
+
+@pytest.fixture(autouse=True)
+def library_db(tmp_path_factory, monkeypatch):
+    """Point every test at its own Library, so none can touch the real transcripts/ folder."""
+    path = tmp_path_factory.mktemp("library") / "library.db"
+    monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(path))
+    return path

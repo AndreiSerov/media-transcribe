@@ -3,30 +3,16 @@
 import contextlib
 import sys
 import threading
-from dataclasses import dataclass
 from pathlib import Path
 
 from media_transcribe.errors import UserError
+from media_transcribe.transcript import Segment, Transcript
 
 MODELS = {
     "tiny": "mlx-community/whisper-tiny",
     "turbo": "mlx-community/whisper-large-v3-turbo",
     "large-v3": "mlx-community/whisper-large-v3-mlx",
 }
-
-
-@dataclass(frozen=True)
-class Segment:
-    start: float
-    end: float
-    text: str
-
-
-@dataclass(frozen=True)
-class Transcript:
-    segments: tuple[Segment, ...]
-    language: str
-    model: str
 
 
 class TranscribeError(UserError):

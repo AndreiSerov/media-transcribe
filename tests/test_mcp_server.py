@@ -45,9 +45,10 @@ def test_transcribing_a_local_file_returns_the_transcript_path(
     out = tmp_path / "out"
     result = call("transcribe", {"source": str(audio), "model": "tiny", "out": str(out)})
     assert not result.is_error
-    path = out / "call" / "transcript.txt"
-    assert result.content[0].text == str(path)
-    assert path.exists()
+    path = Path(result.content[0].text)
+    assert path.parent == out
+    assert path.name.startswith("call-") and path.suffix == ".txt"
+    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
 
 
 def test_out_defaults_to_transcripts_in_the_working_folder(
@@ -56,7 +57,9 @@ def test_out_defaults_to_transcripts_in_the_working_folder(
     fake_whisper(monkeypatch, lambda path, **options: RESULT)
     monkeypatch.chdir(tmp_path)
     result = call("transcribe", {"source": str(audio), "model": "tiny"})
-    assert result.content[0].text == str(tmp_path / "transcripts" / "call" / "transcript.txt")
+    path = Path(result.content[0].text)
+    assert path.parent == tmp_path / "transcripts"
+    assert path.exists()
 
 
 def test_a_source_error_is_a_tool_error_with_the_message(has_ffmpeg, tmp_path):

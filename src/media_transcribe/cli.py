@@ -14,7 +14,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Transcribe a Boosty post, YouTube video, podcast episode or local file.",
     )
     parser.add_argument("source", help="URL (including a podcast RSS feed) or local file")
-    parser.add_argument("-o", "--out", type=Path, default=Path("transcripts"), help="output folder")
+    parser.add_argument("-o", "--out", type=Path, default=Path("transcripts"), help="Export folder")
+    parser.add_argument("--json", action="store_true", help="also write the segments as .json")
+    parser.add_argument(
+        "--force", action="store_true", help="run Whisper again even if a Transcript is stored"
+    )
     parser.add_argument("-m", "--model", choices=transcribe.MODELS, default="turbo")
     parser.add_argument("-l", "--language", help="language code such as ru; detected if omitted")
     parser.add_argument(
@@ -33,18 +37,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        transcript = pipeline.run(
+        path = pipeline.run(
             args.source,
             args.out,
             model=args.model,
             language=args.language,
             browser=args.browser,
             item=args.item,
+            with_json=args.json,
+            force=args.force,
         )
     except UserError as error:
         print(error, file=sys.stderr)
         return 1
-    print(transcript)
+    print(path)
     return 0
 
 

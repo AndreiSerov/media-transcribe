@@ -4,18 +4,59 @@ import shutil
 import pytest
 from support import RESULT, fake_whisper, load
 
-from media_transcribe import pipeline, sources, transcribe
+from media_transcribe import library, pipeline, sources, transcribe
 from media_transcribe.errors import UserError
 
+WATCH = "https://www.youtube.com/watch?v=nBVuemyrMgE"
+SHORT = "https://youtu.be/nBVuemyrMgE"
+WITH_TIME = "https://www.youtube.com/watch?v=nBVuemyrMgE&t=30"
 
-def test_run_on_a_local_file_returns_the_transcript_path(has_ffmpeg, tmp_path, monkeypatch, capsys):
-    audio = tmp_path / "call.mp3"
-    audio.write_bytes(b"x")
+
+def counting_whisper(monkeypatch):
+    calls = []
+
+    def whisper(path, **options):
+        calls.append(options)
+        return RESULT
+
+    fake_whisper(monkeypatch, whisper)
+    return calls
+
+
+def local(tmp_path, name="call.mp3", content=b"x", folder="in"):
+    path = tmp_path / folder / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def test_a_run_on_a_local_file_returns_a_flat_export_named_with_the_title_and_hash(
+    has_ffmpeg, tmp_path, monkeypatch, capsys
+):
+    audio = local(tmp_path)
     fake_whisper(monkeypatch, lambda path, **options: RESULT)
     path = pipeline.run(str(audio), tmp_path / "out", model="tiny")
-    assert path == tmp_path / "out" / "call" / "transcript.txt"
-    assert path.exists()
+    assert path.parent == tmp_path / "out"
+    assert path.name.startswith("call-") and path.suffix == ".txt"
+    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
     assert "Transcribing with tiny: call.mp3" in capsys.readouterr().err
+    assert audio.read_bytes() == b"x"
+
+
+def test_the_json_is_written_only_on_request(has_ffmpeg, tmp_path, monkeypatch):
+    audio = local(tmp_path)
+    fake_whisper(monkeypatch, lambda path, **options: RESULT)
+    path = pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    assert [p.suffix for p in path.parent.iterdir()] == [".txt"]
+    path = pipeline.run(str(audio), tmp_path / "out", model="tiny", with_json=True)
+    saved = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    assert (saved["source"], saved["title"], saved["model"], saved["language"]) == (
+        str(audio),
+        "call",
+        "tiny",
+        "ru",
+    )
+    assert saved["segments"] == RESULT["segments"]
 
 
 def test_run_without_ffmpeg_raises_before_fetching(tmp_path, monkeypatch):
@@ -34,34 +75,159 @@ def test_pipeline_passes_every_option_through(has_ffmpeg, tmp_path, monkeypatch,
     seen = {}
     fake_whisper(monkeypatch, lambda path, **options: seen.update(options) or RESULT)
     path = pipeline.run(
-        "https://www.youtube.com/watch?v=nBVuemyrMgE",
-        tmp_path,
-        model="large-v3",
-        language="ru",
-        browser="firefox",
-        item=2,
+        WATCH, tmp_path, model="large-v3", language="ru", browser="firefox", item=2, with_json=True
     )
     assert seen["path_or_hf_repo"] == transcribe.MODELS["large-v3"]
     assert seen["language"] == "ru"
     assert ytdlp.built[0]["cookiesfrombrowser"] == ("firefox",)
     assert ytdlp.built[0]["playlist_items"] == "2"
-    saved = json.loads((path.parent / "transcript.json").read_text(encoding="utf-8"))
+    saved = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
     assert saved["title"] == ytdlp.result["title"]
     assert saved["model"] == "large-v3"
+    assert (
+        path.name
+        == "Is-salt-the-most-important-ingredient-in-history-Carolyn-Beans-nBVuemyrMgE.txt"
+    )
 
 
-def test_run_writes_the_text_and_json_folder_as_before(has_ffmpeg, tmp_path, monkeypatch):
-    audio = tmp_path / "call.mp3"
-    audio.write_bytes(b"x")
+def test_a_second_run_reuses_the_transcript_without_whisper_or_a_download(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp, capsys
+):
+    ytdlp.result = load("youtube-video.json")
+    calls = counting_whisper(monkeypatch)
+    first = pipeline.run(WATCH, tmp_path, model="tiny")
+    capsys.readouterr()
+    second = pipeline.run(WATCH, tmp_path, model="tiny")
+    assert second == first
+    assert len(calls) == 1
+    assert len(ytdlp.processed) == 1
+    err = capsys.readouterr().err
+    assert "--force" in err
+    assert "Transcribing" not in err
+
+
+def test_a_reused_run_rewrites_a_deleted_export(has_ffmpeg, tmp_path, monkeypatch, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    counting_whisper(monkeypatch)
+    first = pipeline.run(WATCH, tmp_path, model="tiny")
+    first.unlink()
+    assert pipeline.run(WATCH, tmp_path, model="tiny").exists()
+
+
+@pytest.mark.parametrize("other", [SHORT, WITH_TIME])
+def test_url_forms_of_one_video_share_a_transcript(has_ffmpeg, tmp_path, monkeypatch, ytdlp, other):
+    ytdlp.result = load("youtube-video.json")
+    calls = counting_whisper(monkeypatch)
+    first = pipeline.run(WATCH, tmp_path, model="tiny")
+    assert pipeline.run(other, tmp_path, model="tiny") == first
+    assert len(calls) == 1
+
+
+def test_a_different_model_runs_whisper(has_ffmpeg, tmp_path, monkeypatch, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    calls = counting_whisper(monkeypatch)
+    pipeline.run(WATCH, tmp_path, model="tiny")
+    pipeline.run(WATCH, tmp_path, model="turbo")
+    assert len(calls) == 2
+
+
+def test_a_different_explicit_language_runs_whisper_but_the_same_or_none_reuses(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp
+):
+    ytdlp.result = load("youtube-video.json")
+    calls = counting_whisper(monkeypatch)  # detects "ru"
+    pipeline.run(WATCH, tmp_path, model="tiny")
+    pipeline.run(WATCH, tmp_path, model="tiny", language="ru")
+    pipeline.run(WATCH, tmp_path, model="tiny")
+    assert len(calls) == 1
+    pipeline.run(WATCH, tmp_path, model="tiny", language="en")
+    assert len(calls) == 2
+
+
+def test_force_runs_whisper_again_and_replaces_the_stored_transcript(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp
+):
+    ytdlp.result = load("youtube-video.json")
+    calls = counting_whisper(monkeypatch)
+    pipeline.run(WATCH, tmp_path, model="tiny")
+    better = {"language": "ru", "segments": [{"start": 0.0, "end": 1.0, "text": "Лучше"}]}
+    fake_whisper(monkeypatch, lambda path, **options: calls.append(options) or better)
+    path = pipeline.run(WATCH, tmp_path, model="tiny", force=True)
+    assert len(calls) == 2
+    assert path.read_text(encoding="utf-8") == "[00:00:00] Лучше\n"
+    assert len(library.open_library().list()) == 1
+    # And the replacement is what a later Run reuses.
+    assert (
+        pipeline.run(WATCH, tmp_path, model="tiny").read_text(encoding="utf-8").endswith("Лучше\n")
+    )
+    assert len(calls) == 2
+
+
+def test_downloaded_media_is_deleted_after_success(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp, library_db
+):
+    ytdlp.result = load("youtube-video.json")
+    counting_whisper(monkeypatch)
+    pipeline.run(WATCH, tmp_path / "out", model="tiny")
+    assert [p for p in library_db.parent.rglob("source.*")] == []
+    assert [p for p in tmp_path.rglob("source.*")] == []
+    assert len(ytdlp.processed) == 1
+
+
+def test_downloaded_media_is_kept_after_a_failed_run(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp, library_db
+):
+    ytdlp.result = load("youtube-video.json")
+
+    def broken(path, **options):
+        raise RuntimeError("whisper died")
+
+    fake_whisper(monkeypatch, broken)
+    with pytest.raises(RuntimeError):
+        pipeline.run(WATCH, tmp_path / "out", model="tiny")
+    kept = [p for p in library_db.parent.rglob("source.m4a") if p.is_file()]
+    assert len(kept) == 1
+    assert library.open_library().list() == []
+
+
+def test_a_local_file_is_never_deleted_even_after_a_failed_run(has_ffmpeg, tmp_path, monkeypatch):
+    audio = local(tmp_path)
+
+    def broken(path, **options):
+        raise RuntimeError("whisper died")
+
+    fake_whisper(monkeypatch, broken)
+    with pytest.raises(RuntimeError):
+        pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    assert audio.read_bytes() == b"x"
+
+
+def test_two_local_files_with_one_name_get_two_transcripts_and_exports(
+    has_ffmpeg, tmp_path, monkeypatch
+):
+    first = local(tmp_path, folder="a", content=b"one")
+    second = local(tmp_path, folder="b", content=b"two")
+    calls = counting_whisper(monkeypatch)
+    one = pipeline.run(str(first), tmp_path / "out", model="tiny")
+    two = pipeline.run(str(second), tmp_path / "out", model="tiny")
+    assert one != two
+    assert one.exists() and two.exists()
+    assert len(calls) == 2
+    assert len(library.open_library().list()) == 2
+
+
+def test_a_renamed_local_file_reuses_its_transcript(has_ffmpeg, tmp_path, monkeypatch):
+    audio = local(tmp_path)
+    calls = counting_whisper(monkeypatch)
+    pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    moved = audio.rename(tmp_path / "in" / "renamed.mp3")
+    pipeline.run(str(moved), tmp_path / "out", model="tiny")
+    assert len(calls) == 1
+
+
+def test_a_run_without_a_library_fails_with_a_user_error(has_ffmpeg, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(tmp_path / "missing" / "lib.db"))
+    audio = local(tmp_path)
     fake_whisper(monkeypatch, lambda path, **options: RESULT)
-    path = pipeline.run(str(audio), tmp_path / "out", model="tiny")
-    assert path.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
-    raw = (path.parent / "transcript.json").read_text(encoding="utf-8")
-    assert "Привет" in raw
-    assert json.loads(raw) == {
-        "source": str(audio),
-        "title": "call",
-        "model": "tiny",
-        "language": "ru",
-        "segments": RESULT["segments"],
-    }
+    with pytest.raises(UserError, match="MEDIA_TRANSCRIBE_DB"):
+        pipeline.run(str(audio), tmp_path / "out", model="tiny")

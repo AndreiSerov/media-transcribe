@@ -31,7 +31,7 @@ class ResolvedFile:
 
     key: str
     title: str
-    slug: str  # folder name for today's Transcript folders
+    slug: str  # the Export name: the title plus a short hash of the content
     path: Path
 
 
@@ -103,10 +103,11 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
     """Work out which Source this is without downloading anything."""
     local = Path(source).expanduser()
     if local.is_file():
+        digest = _hash_file(local)
         return ResolvedFile(
-            key="file:" + _hash_file(local),
+            key="file:" + digest,
             title=local.stem,
-            slug=_slugify(local.stem),
+            slug=_slugify(local.stem, digest),
             path=local.resolve(),
         )
     if not re.match(r"https?://", source):

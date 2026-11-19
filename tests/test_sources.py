@@ -152,10 +152,10 @@ def test_title_of_only_punctuation_leaves_the_id_alone(tmp_path, ytdlp):
     assert fetch("https://example.com/x", tmp_path).folder.name == "abc"
 
 
-def test_local_file_of_only_punctuation_is_untitled(tmp_path):
+def test_local_file_of_only_punctuation_is_named_by_its_hash(tmp_path):
     audio = tmp_path / "!!!.m4a"
     audio.write_bytes(b"x")
-    assert fetch(str(audio), tmp_path / "out").folder.name == "untitled"
+    assert fetch(str(audio), tmp_path / "out").folder.name == "2d711642b726"
 
 
 def test_long_title_is_cut_to_80_characters_before_the_id(tmp_path, ytdlp):
@@ -186,7 +186,7 @@ def test_local_file_is_used_without_downloading(tmp_path, ytdlp):
     media = fetch(str(audio), tmp_path / "out")
     assert media.path == audio.resolve()
     assert media.title == "my call"
-    assert media.folder == tmp_path / "out" / "my-call"
+    assert media.folder == tmp_path / "out" / "my-call-2d711642b726"
     assert ytdlp.built == []
 
 

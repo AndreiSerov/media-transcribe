@@ -1,5 +1,6 @@
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from support import RESULT, fail_import, fake_whisper
@@ -84,7 +85,7 @@ def test_run_lets_other_import_errors_propagate(tmp_path, monkeypatch):
     assert not isinstance(caught.value, transcribe.TranscribeError)
 
 
-def test_main_reports_a_missing_metal_device_on_stderr(tmp_path, monkeypatch, capsys):
+def test_main_reports_a_missing_metal_device_on_stderr(has_ffmpeg, tmp_path, monkeypatch, capsys):
     fail_import(monkeypatch, "[metal::load_device] No Metal device available.")
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
@@ -94,16 +95,19 @@ def test_main_reports_a_missing_metal_device_on_stderr(tmp_path, monkeypatch, ca
     assert captured.out == ""
 
 
-def test_main_saves_the_source_title_and_model_in_the_json(tmp_path, monkeypatch):
+def test_main_saves_the_source_title_and_model_in_the_json_on_request(
+    has_ffmpeg, tmp_path, monkeypatch, capsys
+):
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     fake_whisper(monkeypatch, lambda path, **options: RESULT)
-    cli.main([str(audio), "-o", str(tmp_path / "out"), "-m", "tiny"])
-    saved = json.loads((tmp_path / "out" / "call" / "transcript.json").read_text("utf-8"))
+    cli.main([str(audio), "-o", str(tmp_path / "out"), "-m", "tiny", "--json"])
+    export_path = Path(capsys.readouterr().out.strip())
+    saved = json.loads(export_path.with_suffix(".json").read_text("utf-8"))
     assert (saved["source"], saved["title"], saved["model"]) == (str(audio), "call", "tiny")
 
 
-def test_main_does_not_hide_unexpected_errors(tmp_path, monkeypatch):
+def test_main_does_not_hide_unexpected_errors(has_ffmpeg, tmp_path, monkeypatch):
     def broken(path, **options):
         raise RuntimeError("ffmpeg failed")
 
@@ -114,7 +118,7 @@ def test_main_does_not_hide_unexpected_errors(tmp_path, monkeypatch):
         cli.main([str(audio), "-o", str(tmp_path / "out")])
 
 
-def test_main_prints_only_the_transcript_path_to_stdout(tmp_path, monkeypatch, capsys):
+def test_main_prints_only_the_transcript_path_to_stdout(has_ffmpeg, tmp_path, monkeypatch, capsys):
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     calls = []
@@ -126,8 +130,9 @@ def test_main_prints_only_the_transcript_path_to_stdout(tmp_path, monkeypatch, c
     fake_whisper(monkeypatch, fake_transcribe)
     code = cli.main([str(audio), "-o", str(tmp_path / "out"), "-m", "tiny", "-l", "ru"])
     assert code == 0
-    expected = tmp_path / "out" / "call" / "transcript.txt"
-    assert capsys.readouterr().out.strip() == str(expected)
+    printed = Path(capsys.readouterr().out.strip())
+    assert printed.parent == tmp_path / "out"
+    assert printed.name.startswith("call-") and printed.suffix == ".txt"
     assert calls == [(str(audio.resolve()), transcribe.MODELS["tiny"], "ru")]
 
 
@@ -146,3 +151,22 @@ def test_main_requires_ffmpeg(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert cli.main(["x.mp3", "-o", str(tmp_path)]) == 1
     assert "ffmpeg" in capsys.readouterr().err
+
+
+def test_main_reuses_a_stored_transcript_and_force_runs_whisper_again(
+    has_ffmpeg, tmp_path, monkeypatch, capsys
+):
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    calls = []
+    fake_whisper(monkeypatch, lambda path, **options: calls.append(path) or RESULT)
+    args = [str(audio), "-o", str(tmp_path / "out"), "-m", "tiny"]
+    cli.main(args)
+    first = capsys.readouterr().out
+    cli.main(args)
+    second = capsys.readouterr()
+    assert second.out == first
+    assert "--force" in second.err
+    assert len(calls) == 1
+    cli.main([*args, "--force"])
+    assert len(calls) == 2

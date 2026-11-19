@@ -44,9 +44,13 @@ Boosty posts need a logged-in session, and `--browser` is the only way to pass c
 
 This flow is untested. Confirm it on a Boosty post the account can access, and report a captcha or login challenge to the user. Credentials stay out of the repository, logs and command-line arguments.
 
+## Library
+
+Every Transcript is stored in the Library, one SQLite database at `MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in the checkout (see ADR 0002). Exports are written from it. Only `library` imports `sqlite3`, which `scripts/check` enforces, so keep new queries in that module. Tests point the variable at a temporary file (an autouse fixture in `tests/conftest.py`) and never read the real `transcripts/` folder.
+
 ## Private data
 
-This repository is public. Audio and Transcripts stay in the gitignored `transcripts/` folder, because they can hold paid content and private conversations. Before each commit, check that `git status` lists only code and docs.
+This repository is public. Audio, Transcripts and the Library stay in the gitignored `transcripts/` folder, because they can hold paid content and private conversations. Before each commit, check that `git status` lists only code and docs.
 
 ## Conventions
 

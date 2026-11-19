@@ -36,13 +36,13 @@ root_package = "media_transcribe"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "cli and mcp_server on top, then pipeline, then sources and transcribe, then errors"
+name = "cli and mcp_server on top, then pipeline, then the workers, then the value types"
 type = "layers"
 layers = [
     "media_transcribe.cli | media_transcribe.mcp_server",
     "media_transcribe.pipeline",
-    "media_transcribe.sources | media_transcribe.transcribe",
-    "media_transcribe.errors",
+    "media_transcribe.sources | media_transcribe.transcribe | media_transcribe.library | media_transcribe.export",
+    "media_transcribe.transcript | media_transcribe.errors",
 ]
 
 [[tool.importlinter.contracts]]
@@ -53,6 +53,8 @@ source_modules = [
     "media_transcribe.pipeline",
     "media_transcribe.mcp_server",
     "media_transcribe.transcribe",
+    "media_transcribe.library",
+    "media_transcribe.export",
 ]
 forbidden_modules = ["yt_dlp"]
 allow_indirect_imports = true
@@ -65,6 +67,8 @@ source_modules = [
     "media_transcribe.pipeline",
     "media_transcribe.mcp_server",
     "media_transcribe.sources",
+    "media_transcribe.library",
+    "media_transcribe.export",
 ]
 forbidden_modules = ["mlx_whisper"]
 allow_indirect_imports = true
@@ -77,7 +81,26 @@ source_modules = [
     "media_transcribe.pipeline",
     "media_transcribe.sources",
     "media_transcribe.transcribe",
+    "media_transcribe.library",
+    "media_transcribe.export",
+    "media_transcribe.transcript",
     "media_transcribe.errors",
 ]
 forbidden_modules = ["mcp", "mcp_types"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "sqlite only in library"
+type = "forbidden"
+source_modules = [
+    "media_transcribe.cli",
+    "media_transcribe.pipeline",
+    "media_transcribe.mcp_server",
+    "media_transcribe.sources",
+    "media_transcribe.transcribe",
+    "media_transcribe.export",
+    "media_transcribe.transcript",
+    "media_transcribe.errors",
+]
+forbidden_modules = ["sqlite3"]
 allow_indirect_imports = true

@@ -15,19 +15,26 @@ To run it from any folder, install it with `uv tool install --editable .`.
 
 | Option | Meaning |
 |---|---|
-| `-o`, `--out` | Output folder, `./transcripts` by default |
+| `-o`, `--out` | Export folder, `./transcripts` by default |
+| `--json` | Also write the segments with timings as `.json` |
+| `--force` | Run Whisper again even when the Library holds this Transcript |
 | `-m`, `--model` | `turbo` (default), `large-v3` (slower) or `tiny` (for quick checks) |
 | `-l`, `--language` | Language code such as `ru`; detected if omitted |
 | `--browser` | Browser to read cookies from, needed for paid content |
 | `--item` | Item number in a multi-video post or feed, `1` by default |
 
-Each source gets its own folder, `transcripts/<title>-<id>/`, holding:
+Every Transcript is stored in the Library, one SQLite database, keyed by what the Source is: the extractor, media id and item for a URL, and the content hash for a local file. `watch?v=X`, `youtu.be/X` and `&t=30` are one Source, and a renamed file is too. A second Run of a Source with the same model, and the same language or none asked for, returns the stored Transcript without Whisper. A different model or explicit language runs Whisper, and `--force` redoes it.
 
-- `source.<ext>`: the downloaded media. A rerun reuses it. Local files stay where they are and aren't copied.
-- `transcript.txt`: the text with timestamps.
-- `transcript.json`: segments with timings, plus the source, title and model.
+The Library is at `$MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in this checkout. Set the variable on a server, for example to a file in `/var/lib/media-transcribe`; the folder must exist. Back it up with the `.db` file (and its `-wal` file while a Run is going).
 
-The Transcript path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
+A Run then writes an Export, flat in the `-o` folder:
+
+- `<title>-<id>.txt`: the text with timestamps, `[HH:MM:SS] text` per line.
+- `<title>-<id>.json` with `--json`: the segments with timings, plus the source, title, model and language.
+
+Downloaded media goes to `media/` next to the Library and is deleted when the Run succeeds; a failed Run keeps it so a rerun resumes. Local files are used in place and never touched.
+
+The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
 
 ## Agents in a sandbox
 
@@ -37,7 +44,7 @@ Whisper needs the Metal GPU, and the sandbox of the Codex app and the ChatGPT ap
 - If Codex reports that the server failed to start, set `command` in `.codex/config.toml` to the absolute path from `which uv`: an app launched from the Dock may not have `~/.local/bin` on its PATH.
 - Claude Code, if you want it there too: `claude mcp add media-transcribe -- uv run --directory <repo> media-transcribe-mcp`.
 
-The tool is `transcribe(source, model, language, item, browser, out)` and returns the path of `transcript.txt`. A run takes minutes. `out` defaults to `transcripts` in the MCP server's working folder; an agent that needs the files in its workspace passes an absolute `out` there.
+The tool is `transcribe(source, model, language, item, browser, out)` and returns the path of the Export `.txt`. A run takes minutes. `out` defaults to `transcripts` in the MCP server's working folder; an agent that needs the files in its workspace passes an absolute `out` there.
 
 ## Limits
 
