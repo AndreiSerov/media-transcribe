@@ -121,36 +121,64 @@ def test_a_second_connection_waits_for_a_write_instead_of_failing(library_db):
     assert len(first.list()) == 2
 
 
-def test_the_run_lock_is_held_by_one_process_and_free_after_it_is_killed(library_db, tmp_path):
-    import signal
+HOLDER = (
+    "import time; from media_transcribe import library\n"
+    "with library.open_library().run_lock(lambda: None):\n"
+    "    print('held', flush=True); time.sleep(60)\n"
+)
+
+
+def start_holder():
     import subprocess
     import sys
 
-    holder = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import time; from media_transcribe import library\n"
-                "with library.open_library().run_lock(lambda: None):\n"
-                "    print('held', flush=True); time.sleep(60)\n"
-            ),
-        ],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
+    holder = subprocess.Popen([sys.executable, "-c", HOLDER], stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline().strip() == "held"
+    return holder
+
+
+def stop(holder):
+    holder.kill()
+    holder.wait()
+    holder.stdout.close()
+
+
+def test_the_run_lock_is_free_after_its_holder_is_killed(library_db):
+    holder = start_holder()
+    stop(holder)
+    waits = []
+    with library.open_library().run_lock(lambda: waits.append(1)):
+        pass
+    assert waits == []  # the dead holder's lock was free, so nothing was waited for
+
+
+def test_a_live_holder_blocks_another_process(library_db):
+    import fcntl
+
+    holder = start_holder()
     try:
-        assert holder.stdout.readline().strip() == "held"
-        waits = []
-        lib = library.open_library()
-        # A second holder has to wait: probe without blocking by killing the first afterwards.
-        holder.send_signal(signal.SIGKILL)
-        holder.wait()
-        with lib.run_lock(lambda: waits.append(1)) as waited:
-            assert waited < 5
-        assert waits == []  # the dead holder's lock was free, so nothing was waited for
+        with (
+            library_db.with_name(library_db.name + ".lock").open("a") as f,
+            pytest.raises(BlockingIOError),
+        ):
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
-        holder.kill()
+        stop(holder)
+
+
+def test_a_filesystem_without_flock_is_a_user_error(library_db, monkeypatch):
+    import errno
+    import fcntl
+
+    def nolock(fd, op):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(fcntl, "flock", nolock)
+    with (
+        pytest.raises(UserError, match="MEDIA_TRANSCRIBE_DB"),
+        library.open_library().run_lock(lambda: None),
+    ):
+        pass
 
 
 def test_the_run_lock_file_sits_next_to_the_database_and_stays(library_db):

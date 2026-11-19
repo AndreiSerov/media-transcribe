@@ -3,7 +3,6 @@
 import fcntl
 import os
 import sqlite3
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -54,8 +53,8 @@ class Library:
             raise UserError(f"Can't open the Library at {path} ({ENV_VAR}): {error}") from error
 
     @contextmanager
-    def run_lock(self, on_wait: Callable[[], None]) -> Iterator[float]:
-        """Hold the machine-wide Run lock; yield the seconds spent waiting for it.
+    def run_lock(self, on_wait: Callable[[], None]) -> Iterator[None]:
+        """Hold the machine-wide Run lock; wait for it.
 
         `flock` on a file next to the database: the OS frees it when the process dies.
         The file is never deleted and its content is unused. `on_wait` is called once,
@@ -67,13 +66,18 @@ class Library:
         except OSError as error:
             raise UserError(f"Can't open the Run lock {lock_path}: {error}") from error
         with handle:
-            started = time.monotonic()
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                on_wait()
-                fcntl.flock(handle, fcntl.LOCK_EX)
-            yield time.monotonic() - started
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    on_wait()
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+            except OSError as error:
+                raise UserError(
+                    f"The Library's folder doesn't support file locks ({error}). "
+                    f"Point {ENV_VAR} at a file on a local disk."
+                ) from error
+            yield
 
     def close(self) -> None:
         self._db.close()

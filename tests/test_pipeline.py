@@ -349,10 +349,11 @@ def test_a_waiting_run_says_so_then_returns_what_the_other_run_stored(
 def test_a_long_wait_resolves_the_source_again_and_says_when_its_key_changed(
     has_ffmpeg, tmp_path, monkeypatch, capsys, ytdlp
 ):
+    monkeypatch.setattr(pipeline, "RERESOLVE_AFTER_SECONDS", 0)
     ytdlp.result = load("youtube-video.json")
     counting_whisper(monkeypatch)
     with held_lock():
-        thread, box = run_in_thread(WATCH, tmp_path / "out", model="tiny", reresolve_after=0)
+        thread, box = run_in_thread(WATCH, tmp_path / "out", model="tiny")
         seen = wait_for(capsys, "waiting for another Run")
         ytdlp.result = {**ytdlp.result, "id": "newIdAfterWait"}
     thread.join(10)
@@ -373,3 +374,25 @@ def test_a_short_wait_keeps_the_first_resolution(has_ffmpeg, tmp_path, monkeypat
     thread.join(10)
     assert "error" not in box, box
     assert len(ytdlp.extractions) == extractions
+
+
+def test_after_a_re_resolve_the_lookup_uses_the_new_key(
+    has_ffmpeg, tmp_path, monkeypatch, capsys, ytdlp
+):
+    monkeypatch.setattr(pipeline, "RERESOLVE_AFTER_SECONDS", 0)
+    ytdlp.result = load("youtube-video.json")
+    counting = counting_whisper(monkeypatch)
+    library.open_library().store(
+        "Youtube:newIdAfterWait:1",
+        source=WATCH,
+        title="Stored",
+        transcript=transcribe.Transcript((transcribe.Segment(0.0, 1.0, "Готово"),), "ru", "tiny"),
+    )
+    with held_lock():
+        thread, box = run_in_thread(WATCH, tmp_path / "out", model="tiny")
+        wait_for(capsys, "waiting for another Run")
+        ytdlp.result = {**ytdlp.result, "id": "newIdAfterWait"}
+    thread.join(10)
+    assert "error" not in box, box
+    assert counting == []
+    assert box["path"].read_text(encoding="utf-8") == "[00:00:00] Готово\n"

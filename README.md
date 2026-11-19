@@ -25,7 +25,7 @@ To run it from any folder, install it with `uv tool install --editable .`.
 
 Every Transcript is stored in the Library, one SQLite database, keyed by what the Source is: the extractor, media id and item for a URL, and the content hash for a local file. `watch?v=X`, `youtu.be/X` and `&t=30` are one Source, and a renamed file is too. A second Run of a Source with the same model, and the same language or none asked for, returns the stored Transcript without Whisper. A different model or explicit language runs Whisper, and `--force` redoes it.
 
-The Library is at `$MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in this checkout. Set the variable on a server, for example to a file in `/var/lib/media-transcribe`; the folder must exist. Back it up with the `.db` file (and its `-wal` file while a Run is going).
+The Library is at `$MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in this checkout. Set the variable on a server, for example to a file in `/var/lib/media-transcribe`; the folder must exist. Back it up with the `.db` file (and its `-wal` file while a Run is going). Next to it sits `library.db.lock` (named after the database), which the Runs lock to take turns; it is never deleted, so leave it be. Only one Run uses Whisper at a time on the machine: the others print `waiting for another Run` on stderr, then usually find the Transcript ready.
 
 A Run then writes an Export, flat in the `-o` folder:
 
