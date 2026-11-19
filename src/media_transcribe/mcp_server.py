@@ -36,13 +36,14 @@ _STDERR_LINES = 20
     description=(
         "Transcribe a Source, a URL (YouTube, Boosty, podcast, RSS feed) or a local media "
         "path, with Whisper on this Mac and return the absolute path of the Export "
-        "`.txt`. A run takes minutes. Runs queue and go one at a time, and "
-        "a retry joins an earlier run for the same Source instead of starting another. The Export lands in `out`, which defaults to a "
+        "`.txt`. A Run takes minutes. Runs queue and go one at a time, and a retry joins a "
+        "Run in progress instead of starting another, when its Source, model, language, "
+        "Item, browser and `out` match too. The Export lands in `out`, which defaults to a "
         "`transcripts` folder in the MCP server's working folder; pass an absolute `out` "
         "inside your workspace if you need to read the files there. `force` transcribes "
         "again even when the Library already holds the Transcript. With a progress token the "
         "call reports progress from 0 to 1 and a message naming the stage: the download "
-        "(a URL only) covers 0 to 0.3 and Whisper 0.3 to 1."
+        "(a URL only) covers 0 to 0.29 and Whisper 0.3 to 1."
     ),
 )
 async def transcribe_source(
@@ -66,7 +67,7 @@ async def transcribe_source(
         "browser": browser,
         "force": force,
     }
-    key = (source, model, language, item, options["out"])
+    key = (source, model, language, item, browser, options["out"])
     return await _join_or_start(key, options, ctx)
 
 
@@ -83,8 +84,11 @@ class _Run:
     done: anyio.Event = dataclasses.field(default_factory=anyio.Event)
     waiters: int = 0
     path: str | None = None
-    error: BaseException | None = None
+    error: Exception | None = None
     task: asyncio.Task | None = None
+    # Entered by the driver. The last waiter cancels it, which (unlike Task.cancel) leaves the
+    # shielded clean-up of the child alone.
+    scope: anyio.CancelScope = dataclasses.field(default_factory=anyio.CancelScope)
     listeners: list[Callable[[dict], None]] = dataclasses.field(default_factory=list)
 
     def publish(self, event: dict) -> None:
@@ -97,24 +101,28 @@ _runs: dict[tuple, _Run] = {}
 
 # Where each stage sits on the 0..1 scale of a progress notification. Whisper is the long part;
 # a local file has no download, so its scale starts at the end of that stage's share.
-_STAGE_RANGE = {"download": (0.0, 0.3), "transcribe": (0.3, 1.0)}
+# Download ends just below where Whisper starts, so the start of Whisper still grows the value.
+_STAGE_RANGE = {"download": (0.0, 0.29), "transcribe": (0.3, 1.0)}
 
 
 def _notification(event: dict) -> tuple[float, str] | None:
     """The progress value and message for a child's progress event, None if it isn't one."""
     detail = event.get("progress")
-    if not isinstance(detail, dict) or detail.get("stage") not in _STAGE_RANGE:
+    if not isinstance(detail, dict):
         return None
-    stage, fraction = detail["stage"], detail.get("fraction")
+    stage, fraction = detail.get("stage"), detail.get("fraction")
+    if not isinstance(stage, str) or stage not in _STAGE_RANGE:
+        return None
     low, high = _STAGE_RANGE[stage]
     if not isinstance(fraction, int | float):
         return low, f"{stage} started"
     fraction = min(max(float(fraction), 0.0), 1.0)
-    return low + (high - low) * fraction, f"{stage} {fraction:.0%}"
+    return round(low + (high - low) * fraction, 3), f"{stage} {fraction:.0%}"
 
 
 async def _forward_progress(events: anyio.abc.ObjectReceiveStream, ctx: Context) -> None:
     sent = -1.0
+    warned = False
     async for event in events:
         notification = _notification(event)
         # A client may drop a value that doesn't grow, and a joined call can see a repeat.
@@ -123,8 +131,10 @@ async def _forward_progress(events: anyio.abc.ObjectReceiveStream, ctx: Context)
         sent = notification[0]
         try:
             await ctx.report_progress(sent, 1.0, notification[1])
-        except Exception:  # noqa: BLE001 - progress is a courtesy; a broken one must not fail the Run
-            return
+        except Exception as error:  # noqa: BLE001 - a courtesy: a broken one must not fail the Run
+            if not warned:
+                warned = True
+                print(f"Progress notification failed: {error!r}", file=sys.stderr)
 
 
 async def _join_or_start(key: tuple, options: dict, ctx: Context | None = None) -> str:
@@ -142,7 +152,7 @@ async def _join_or_start(key: tuple, options: dict, ctx: Context | None = None) 
             if _runs.get(key) is run:
                 del _runs[key]
             assert run.task is not None
-            run.task.cancel()
+            run.scope.cancel()
             # Leave only once the child's group is dead.
             with anyio.CancelScope(shield=True):
                 await run.done.wait()
@@ -175,7 +185,8 @@ async def _wait(run: _Run, ctx: Context | None) -> None:
 
 async def _drive(run: _Run, options: dict) -> None:
     try:
-        run.path = await _run_child(options, run.publish)
+        with run.scope:
+            run.path = await _run_child(options, run.publish)
     except Exception as error:  # noqa: BLE001 - handed to every waiting call
         run.error = error
     finally:

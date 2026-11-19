@@ -117,7 +117,8 @@ def test_output_on_fd_1_without_a_newline_does_not_swallow_the_result_line(child
     audio.write_bytes(b"x")
     child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
     stdout, stderr = finish(child)
-    assert [line["ok"] for line in json_lines(stdout) if "ok" in line] == [True]
+    lines = json_lines(stdout)
+    assert "ok" in lines[-1] and [line["ok"] for line in lines if "ok" in line] == [True]
     assert "frame= 10" in stderr
 
 
@@ -145,3 +146,13 @@ def test_progress_events_come_before_the_result_and_a_fast_bar_is_throttled(chil
     assert len(transcribe) < 20  # 5000 updates in a fraction of a second
     middle = [f for f in transcribe[1:] if f is not None]
     assert middle == sorted(middle)
+
+
+def test_unknown_size_download_events_are_throttled_too():
+    from media_transcribe import child
+
+    lines = []
+    report = child._progress_writer(lines.append)
+    for _ in range(1001):
+        report("download", None)
+    assert len(lines) <= 2

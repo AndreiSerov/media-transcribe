@@ -133,7 +133,8 @@ class Library:
                 (key, source, title, transcript.model, transcript.language, duration, created_at),
             )
             self._db.executemany(
-                "insert into segments (transcript_id, idx, start, end, text) values (?, ?, ?, ?, ?)",
+                "insert into segments (transcript_id, idx, start, end, text)"
+                " values (?, ?, ?, ?, ?)",
                 [
                     (cursor.lastrowid, i, s.start, s.end, s.text)
                     for i, s in enumerate(transcript.segments)

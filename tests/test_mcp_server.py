@@ -229,7 +229,8 @@ def test_the_server_process_does_not_import_whisper():
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
 
 
-def test_a_real_server_runs_a_real_child_pipeline_on_a_local_file(tmp_path):
+@pytest.mark.parametrize("token", [None, "tok-1"])
+def test_a_real_server_runs_a_real_child_pipeline_on_a_local_file(tmp_path, token):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "ffmpeg").write_text("#!/bin/sh\n")
@@ -250,18 +251,22 @@ def test_a_real_server_runs_a_real_child_pipeline_on_a_local_file(tmp_path):
     try:
         handshake(process)
         arguments = {"source": str(audio), "model": "tiny", "out": str(tmp_path / "out")}
-        send(
-            process,
-            {
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": "transcribe", "arguments": arguments},
-            },
-        )
-        reply = json.loads(process.stdout.readline())
+        params = {"name": "transcribe", "arguments": arguments}
+        if token is not None:
+            params["_meta"] = {"progressToken": token}
+        send(process, {"id": 2, "method": "tools/call", "params": params})
+        messages = []
+        while "result" not in (message := json.loads(process.stdout.readline())):
+            messages.append(message)
+        reply = message
     finally:
         process.kill()
         process.wait()
+    notifications = [m for m in messages if m.get("method") == "notifications/progress"]
+    if token is None:
+        assert notifications == []
+    else:
+        assert notifications and {m["params"]["progressToken"] for m in notifications} == {token}
     assert not reply["result"].get("isError")
     path = Path(reply["result"]["content"][0]["text"])
     assert path.parent == tmp_path / "out"
@@ -345,7 +350,7 @@ def test_cancelling_one_of_two_waiting_calls_keeps_the_run_for_the_other(tmp_pat
                     inner.start_soon(lambda: slow_call(client, tmp_path))
                     await anyio.sleep(0.3)
                     inner.cancel_scope.cancel()
-            assert not first.cancel_called
+            assert not first.cancelled_caught  # the other call's cancel stayed in its own scope
             await anyio.sleep(0.3)
             assert alive(pids[0])
             (tmp_path / "release").touch()
@@ -419,7 +424,7 @@ def test_a_progress_token_gets_increasing_notifications_for_the_download_then_wh
     assert all("download" in m for m in messages[:first_transcribe])
 
 
-def test_without_a_progress_token_the_result_is_the_same_and_nothing_is_sent():
+def test_without_a_progress_token_the_result_is_the_same():
     result = call("transcribe", {"source": "progress"})
     assert not result.is_error
     assert result.content[0].text == "/exports/done.txt"
@@ -442,3 +447,76 @@ def test_calls_joined_to_one_run_each_get_progress_on_their_own_token(tmp_path):
     assert len(first) == 2  # its event before the join, and the one after
     assert len(second) == 1  # only the one after
     assert second[0][0] == first[-1][0]
+
+
+def test_whisper_start_is_announced_after_a_download():
+    seen = []
+
+    async def cb(p, t, m):
+        seen.append(m)
+
+    async def go():
+        async with Client(mcp_server.server) as client:
+            await client.call_tool("transcribe", {"source": "progress"}, progress_callback=cb)
+
+    anyio.run(go)
+    assert "transcribe started" in seen
+
+
+def test_a_stage_that_is_not_a_string_is_not_a_notification():
+    assert mcp_server._notification({"progress": {"stage": ["x"], "fraction": 0.5}}) is None
+
+
+def test_a_call_with_a_browser_does_not_join_a_run_without_one(tmp_path):
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(lambda: slow_call(client, tmp_path))
+            tg.start_soon(lambda: slow_call(client, tmp_path, browser="firefox"))
+            await anyio.to_thread.run_sync(wait_until, lambda: len(starts(tmp_path)) == 2)
+            (tmp_path / "release").touch()
+
+    anyio.run(go)
+    assert len(starts(tmp_path)) == 2
+
+
+def test_cancelling_a_run_does_not_cut_its_shielded_cleanup(monkeypatch):
+    log = []
+
+    async def fake(options, publish):
+        try:
+            await anyio.sleep(0.2)
+            log.append("result")
+            return "/p"
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.sleep(0.5)
+                log.append("cleaned")
+
+    monkeypatch.setattr(mcp_server, "_run_child", fake)
+
+    async def go():
+        with anyio.move_on_after(0.4):
+            await mcp_server._join_or_start(("n",), {})
+        log.append("returned")
+
+    anyio.run(go)
+    assert log == ["result", "cleaned", "returned"]
+
+
+def test_the_last_of_two_cancelled_calls_returns_after_child_and_grandchild_die(tmp_path):
+    arguments = {"source": "wait", "out": str(tmp_path)}
+    pids = []
+
+    async def go():
+        async with Client(mcp_server.server) as client:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(client.call_tool, "transcribe", arguments)
+                tg.start_soon(client.call_tool, "transcribe", arguments)
+                pids.extend(await anyio.to_thread.run_sync(read_pids, tmp_path))
+                await anyio.sleep(0.3)
+                tg.cancel_scope.cancel()
+            # Both calls have returned: nothing may be left.
+            pids.append([alive(pid) for pid in pids[:2]])
+
+    anyio.run(go)
+    assert pids[2] == [False, False]

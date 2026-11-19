@@ -1,8 +1,9 @@
 """Child-process entry: run one Pipeline Run for the MCP server.
 
-`python -m media_transcribe.child '<json options>'`. Stdout is JSON Lines: progress events (`{"progress": {"stage", "fraction"}}`), then exactly one result line, `{"ok": true, "path": ...}` or `{"ok": false, "error": ...}`
-for a UserError. Stderr is a log. The process exits when its stdin reaches EOF, which is how it
-learns the MCP server died.
+`python -m media_transcribe.child '<json options>'`. Stdout is JSON Lines: progress events,
+`{"progress": {"stage": ..., "fraction": ...}}`, then exactly one result line, `{"ok": true,
+"path": ...}` or `{"ok": false, "error": ...}` for a UserError. Stderr is a log. The process
+exits when its stdin reaches EOF, which is how it learns the MCP server died.
 """
 
 import json
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 from media_transcribe import pipeline
@@ -27,26 +29,21 @@ def _exit_on_stdin_eof() -> None:
     os._exit(1)
 
 
-_PROGRESS_INTERVAL = (
-    0.5  # seconds between two events of one stage, so a fast hook can't flood the pipe
-)
+# Seconds between two events of one stage, so a fast hook can't flood the pipe.
+_PROGRESS_INTERVAL = 0.5
 
 
-def _progress_writer(write):
+def _progress_writer(write: Callable[[dict], None]) -> Callable[[str, float | None], None]:
     """A pipeline progress callback that writes throttled events with `write`.
 
-    The start and the end of a stage always go through; the fractions between at most every
+    The first event of a stage and its end (1.0) always go through; the others at most every
     _PROGRESS_INTERVAL per stage.
     """
     last: dict[str, float] = {}
 
     def report(stage: str, fraction: float | None) -> None:
         now = time.monotonic()
-        if (
-            fraction is not None
-            and fraction < 1.0
-            and now - last.get(stage, -1e9) < _PROGRESS_INTERVAL
-        ):
+        if fraction != 1.0 and now - last.get(stage, -1e9) < _PROGRESS_INTERVAL:
             return
         last[stage] = now
         write({"progress": {"stage": stage, "fraction": fraction}})
