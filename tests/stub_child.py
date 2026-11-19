@@ -8,7 +8,6 @@ SIGTERM and SIGHUP.
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -38,10 +37,14 @@ elif mode == "crash":
     for number in range(25):
         print(f"log line {number}", file=sys.stderr)
     sys.exit(3)
+elif mode == "leftover":
+    subprocess.Popen(["sleep", "8"])
+    say(ok=True, path="/exports/done.txt")
+elif mode == "bigline":
+    sys.stderr.write("x" * 5_000_000)
+    sys.stderr.flush()
+    sys.exit(2)
 else:
-    if mode == "ignore":
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     grandchild = subprocess.Popen(["sleep", "300"])
     pids = Path(options["out"]) / "pids"
     pids.parent.mkdir(parents=True, exist_ok=True)
