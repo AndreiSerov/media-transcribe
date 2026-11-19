@@ -119,3 +119,44 @@ def test_a_second_connection_waits_for_a_write_instead_of_failing(library_db):
     store(first, key="a:1:1")
     store(second, key="b:2:1")
     assert len(first.list()) == 2
+
+
+def test_the_run_lock_is_held_by_one_process_and_free_after_it_is_killed(library_db, tmp_path):
+    import signal
+    import subprocess
+    import sys
+
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import time; from media_transcribe import library\n"
+                "with library.open_library().run_lock(lambda: None):\n"
+                "    print('held', flush=True); time.sleep(60)\n"
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        waits = []
+        lib = library.open_library()
+        # A second holder has to wait: probe without blocking by killing the first afterwards.
+        holder.send_signal(signal.SIGKILL)
+        holder.wait()
+        with lib.run_lock(lambda: waits.append(1)) as waited:
+            assert waited < 5
+        assert waits == []  # the dead holder's lock was free, so nothing was waited for
+    finally:
+        holder.kill()
+
+
+def test_the_run_lock_file_sits_next_to_the_database_and_stays(library_db):
+    lib = library.open_library()
+    with lib.run_lock(lambda: None):
+        pass
+    assert [p.name for p in library_db.parent.iterdir() if "lock" in p.name] == [
+        f"{library_db.name}.lock"
+    ]

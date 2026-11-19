@@ -1,7 +1,11 @@
 """The Library: every Transcript in one SQLite database. Only this module touches sqlite."""
 
+import fcntl
 import os
 import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -48,6 +52,28 @@ class Library:
             self._db.executescript(_SCHEMA)
         except sqlite3.Error as error:
             raise UserError(f"Can't open the Library at {path} ({ENV_VAR}): {error}") from error
+
+    @contextmanager
+    def run_lock(self, on_wait: Callable[[], None]) -> Iterator[float]:
+        """Hold the machine-wide Run lock; yield the seconds spent waiting for it.
+
+        `flock` on a file next to the database: the OS frees it when the process dies.
+        The file is never deleted and its content is unused. `on_wait` is called once,
+        only when another process holds the lock.
+        """
+        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        try:
+            handle = lock_path.open("a")
+        except OSError as error:
+            raise UserError(f"Can't open the Run lock {lock_path}: {error}") from error
+        with handle:
+            started = time.monotonic()
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                on_wait()
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            yield time.monotonic() - started
 
     def close(self) -> None:
         self._db.close()

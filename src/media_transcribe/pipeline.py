@@ -7,6 +7,9 @@ from pathlib import Path
 from media_transcribe import export, library, sources, transcribe
 from media_transcribe.errors import UserError
 
+# Media URLs in a resolved yt-dlp entry expire, so a Run that waited this long resolves again.
+RERESOLVE_AFTER_SECONDS = 600.0
+
 
 def run(
     source: str,
@@ -18,6 +21,7 @@ def run(
     item: int = 1,
     with_json: bool = False,
     force: bool = False,
+    reresolve_after: float = RERESOLVE_AFTER_SECONDS,
 ) -> Path:
     """Get the Transcript of source, from the Library or from Whisper, and return its Export."""
     if shutil.which("ffmpeg") is None:
@@ -28,13 +32,17 @@ def run(
     try:
         stored = None if force else lib.find(resolved.key, model=model, language=language)
         if stored is not None:
-            print(
-                f"Using the stored Transcript of {stored.title} ({model}); "
-                "pass --force to transcribe it again.",
-                file=sys.stderr,
-            )
+            _say_reused(stored, model)
         else:
-            stored = _transcribe(lib, resolved, source, model, language)
+            with lib.run_lock(lambda: print("waiting for another Run", file=sys.stderr)) as waited:
+                if waited > reresolve_after:
+                    resolved = _resolve_again(resolved, source, browser, item)
+                if not force:
+                    stored = lib.find(resolved.key, model=model, language=language)
+                if stored is not None:
+                    _say_reused(stored, model)
+                else:
+                    stored = _transcribe(lib, resolved, source, model, language)
         path = export.write(stored, out, resolved.slug, with_json=with_json)
         if not with_json:
             # An Export left by an earlier Run would disagree with the .txt just written.
@@ -42,6 +50,27 @@ def run(
         return path
     finally:
         lib.close()
+
+
+def _say_reused(stored: library.Stored, model: str) -> None:
+    print(
+        f"Using the stored Transcript of {stored.title} ({model}); "
+        "pass --force to transcribe it again.",
+        file=sys.stderr,
+    )
+
+
+def _resolve_again(
+    resolved: sources.ResolvedSource, source: str, browser: str | None, item: int
+) -> sources.ResolvedSource:
+    fresh = sources.resolve(source, browser, item)
+    if fresh.key != resolved.key:
+        print(
+            f"The Source changed while waiting ({resolved.key} is now {fresh.key}); "
+            "using the new one.",
+            file=sys.stderr,
+        )
+    return fresh
 
 
 def _transcribe(

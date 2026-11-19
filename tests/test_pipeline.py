@@ -275,3 +275,101 @@ def test_media_goes_to_a_folder_named_for_the_library_not_a_shared_media_folder(
         pipeline.run(WATCH, tmp_path / "out", model="tiny")
     kept = next(library_db.parent.rglob("source.m4a"))
     assert kept.relative_to(library_db.parent).parts[0] == "library-media"
+
+
+def held_lock():
+    return library.open_library().run_lock(lambda: None)
+
+
+def run_in_thread(*args, **kwargs):
+    import threading
+
+    box = {}
+
+    def target():
+        try:
+            box["path"] = pipeline.run(*args, **kwargs)
+        except BaseException as error:  # noqa: BLE001 - handed back to the test thread
+            box["error"] = error
+
+    thread = threading.Thread(target=target)
+    thread.start()
+    return thread, box
+
+
+def wait_for(capsys, text, seen=""):
+    import time
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        seen += capsys.readouterr().err
+        if text in seen:
+            return seen
+        time.sleep(0.02)
+    raise AssertionError(f"never saw {text!r} in {seen!r}")
+
+
+def test_a_stored_transcript_is_reused_without_taking_the_lock(
+    has_ffmpeg, tmp_path, monkeypatch, capsys
+):
+    audio = local(tmp_path)
+    counting = counting_whisper(monkeypatch)
+    pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    with held_lock():  # another Run is busy; a reuse must not wait for it
+        pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    assert len(counting) == 1
+    assert "waiting for another Run" not in capsys.readouterr().err
+
+
+def test_a_waiting_run_says_so_then_returns_what_the_other_run_stored(
+    has_ffmpeg, tmp_path, monkeypatch, capsys
+):
+    audio = local(tmp_path)
+    counting = counting_whisper(monkeypatch)
+    with held_lock():
+        thread, box = run_in_thread(str(audio), tmp_path / "out", model="tiny")
+        seen = wait_for(capsys, "waiting for another Run")
+        lib = library.open_library()
+        key = sources.resolve(str(audio)).key
+        lib.store(
+            key,
+            source=str(audio),
+            title="call",
+            transcript=transcribe.Transcript(
+                (transcribe.Segment(0.0, 1.0, "Готово"),), "ru", "tiny"
+            ),
+        )
+    thread.join(10)
+    assert "error" not in box, box
+    assert counting == []
+    assert box["path"].read_text(encoding="utf-8") == "[00:00:00] Готово\n"
+    assert "Using the stored Transcript" in seen + capsys.readouterr().err
+
+
+def test_a_long_wait_resolves_the_source_again_and_says_when_its_key_changed(
+    has_ffmpeg, tmp_path, monkeypatch, capsys, ytdlp
+):
+    ytdlp.result = load("youtube-video.json")
+    counting_whisper(monkeypatch)
+    with held_lock():
+        thread, box = run_in_thread(WATCH, tmp_path / "out", model="tiny", reresolve_after=0)
+        seen = wait_for(capsys, "waiting for another Run")
+        ytdlp.result = {**ytdlp.result, "id": "newIdAfterWait"}
+    thread.join(10)
+    assert "error" not in box, box
+    seen += capsys.readouterr().err
+    assert "changed while waiting" in seen
+    assert ytdlp.processed[-1]["id"] == "newIdAfterWait"
+    assert library.open_library().find("Youtube:newIdAfterWait:1", model="tiny", language=None)
+
+
+def test_a_short_wait_keeps_the_first_resolution(has_ffmpeg, tmp_path, monkeypatch, capsys, ytdlp):
+    ytdlp.result = load("youtube-video.json")
+    counting_whisper(monkeypatch)
+    with held_lock():
+        thread, box = run_in_thread(WATCH, tmp_path / "out", model="tiny")
+        wait_for(capsys, "waiting for another Run")
+        extractions = len(ytdlp.extractions)
+    thread.join(10)
+    assert "error" not in box, box
+    assert len(ytdlp.extractions) == extractions
