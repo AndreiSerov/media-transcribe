@@ -1,13 +1,19 @@
 """Run a Source to its Transcript and an Export. The CLI and the MCP server both call this."""
 
+import json
+import math
 import shutil
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 
 from media_transcribe import export, library, sources, transcribe
 from media_transcribe.errors import UserError
+from media_transcribe.transcript import Segment, Transcript
 
 # Media URLs in a resolved yt-dlp entry expire by wall-clock time, so a resolution this old
 # (a laptop's sleep counts) is made again.
@@ -53,13 +59,61 @@ def run(
                     _say_reused(stored, model)
                 else:
                     stored = _transcribe(lib, resolved, source, model, language, progress)
-        path = export.write(stored, out, resolved.slug, with_json=with_json)
-        if not with_json:
-            # An Export left by an earlier Run would disagree with the .txt just written.
-            path.with_suffix(".json").unlink(missing_ok=True)
-        return path
+        return _write_export(stored, out, resolved.slug, with_json)
     finally:
         lib.close()
+
+
+def export_stored(
+    target: str,
+    out: Path,
+    *,
+    model: str | None = None,
+    browser: str | None = None,
+    item: int = 1,
+    with_json: bool = False,
+) -> Path:
+    """Write the Export of a stored Transcript without a Run; target is a Source or a Source key.
+
+    A Source is resolved for its key only (no download); a Source key needs no network.
+    Without a model the newest Transcript of the key is exported.
+    """
+    if sources.is_key(target):
+        key, slug = target, None
+    else:
+        resolved = sources.resolve(target, browser, item)
+        key, slug = resolved.key, resolved.slug
+    lib = library.open_library()
+    try:
+        stored = lib.find_model(key, model)
+        # One Export per Source: name it as a Run does, after the newest title stored.
+        newest = lib.find_model(key, None)
+    finally:
+        lib.close()
+    if stored is None:
+        which = f" from the model {model}" if model else ""
+        raise UserError(
+            f"No Transcript{which} is stored for {key}. Run `media-transcribe <Source>` first."
+        )
+    slug = slug or sources.slug_of_key(key, newest.title)
+    return _write_export(stored, out, slug, with_json)
+
+
+def list_transcripts() -> list[library.Stored]:
+    """Every Transcript in the Library, newest first."""
+    lib = library.open_library()
+    try:
+        return lib.list()
+    finally:
+        lib.close()
+
+
+def _write_export(stored: library.Stored, out: Path, slug: str, with_json: bool) -> Path:
+    path = export.write(stored, out, slug, with_json=with_json)
+    if not with_json:
+        # An Export left by an earlier Run would disagree with the .txt just written.
+        path.with_suffix(".json").unlink(missing_ok=True)
+    return path
 
 
 def _say_reused(stored: library.Stored, model: str) -> None:
@@ -108,3 +162,104 @@ def _transcribe(
     if isinstance(resolved, sources.ResolvedUrl):
         shutil.rmtree(folder, ignore_errors=True)
     return stored
+
+
+class Outcome(Enum):
+    IMPORTED = "imported"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class ImportSummary:
+    imported: int
+    skipped: int
+    failed: int
+
+
+def import_folder(folder: Path, *, browser: str | None = None) -> ImportSummary:
+    """Move the old Transcript folders under `folder` into the Library; leave them untouched.
+
+    An old folder is `<name>/transcript.json`; the text file beside it is not read. Each
+    folder is reported on stderr, a bad one does not stop the rest, and the summary is last.
+    """
+    if not folder.is_dir():
+        raise UserError(f"Not a folder: {folder}")
+    lib = library.open_library()
+    try:
+        # The folder itself may be one old Transcript folder.
+        if (folder / "transcript.json").exists():
+            folders = [folder]
+        else:
+            media = f"{lib.path.stem}-media"
+            folders = sorted(
+                p
+                for p in folder.iterdir()
+                if p.is_dir() and not p.name.startswith(".") and p.name != media
+            )
+        outcomes = [_import_one(lib, old, browser) for old in folders]
+    finally:
+        lib.close()
+    summary = ImportSummary(*(outcomes.count(outcome) for outcome in Outcome))
+    print(
+        f"Import done: {summary.imported} imported, {summary.skipped} skipped, "
+        f"{summary.failed} failed",
+        file=sys.stderr,
+    )
+    return summary
+
+
+def _import_one(lib: library.Library, old: Path, browser: str | None) -> Outcome:
+    try:
+        source, title, transcript, created_at = _read_old(old)
+        key = sources.resolve_old(source, old.name, browser)
+        if lib.find_model(key, transcript.model) is not None:
+            print(f"{old.name}: already in the Library, skipped", file=sys.stderr)
+            return Outcome.SKIPPED
+        lib.store(key, source=source, title=title, transcript=transcript, created_at=created_at)
+    except UserError as error:
+        print(f"{old.name}: {error}", file=sys.stderr)
+        return Outcome.FAILED
+    print(f"{old.name}: imported as {key}", file=sys.stderr)
+    return Outcome.IMPORTED
+
+
+def _old_segment(raw: dict) -> Segment:
+    start, end, text = raw["start"], raw["end"], raw["text"]
+    for time_ in (start, end):
+        if (
+            isinstance(time_, bool)
+            or not isinstance(time_, int | float)
+            or not math.isfinite(time_)
+        ):
+            raise ValueError("segment times must be numbers")
+    if not isinstance(text, str):
+        raise TypeError("segment text must be a string")
+    return Segment(start, end, text)
+
+
+def _read_old(old: Path) -> tuple[str, str, Transcript, str]:
+    """Read source, title, Transcript and date from an old folder's transcript.json.
+
+    Both old shapes have these top-level fields: the whole Whisper result plus
+    source/title/model, and the later one of source/title/model/language/segments.
+    """
+    path = old / "transcript.json"
+    if not path.is_file():
+        raise UserError("no transcript.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        segments = tuple(_old_segment(s) for s in data["segments"])
+        source, model, language = data["source"], data["model"], data["language"]
+        if not all(isinstance(v, str) and v for v in (source, model, language)):
+            raise ValueError("source, model and language must be text")
+        title = data.get("title") or old.name
+        created = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise UserError(f"can't read transcript.json ({type(error).__name__}: {error})") from error
+    return (
+        source,
+        title,
+        Transcript(segments, language.lower(), model),
+        created.isoformat(timespec="seconds"),
+    )

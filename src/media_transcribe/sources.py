@@ -59,8 +59,34 @@ ResolvedSource = ResolvedFile | ResolvedUrl
 def _slugify(title: str, media_id: str = "", max_length: int = 80) -> str:
     """Make an Export name, keeping Cyrillic and adding the id so episodes never collide."""
     slug = re.sub(r"[^\w]+", "-", title, flags=re.UNICODE).strip("-_")[:max_length].rstrip("-_")
-    safe_id = re.sub(r"[^\w-]+", "", media_id)[:12]
+    safe_id = _safe_id(media_id)
     return "-".join(part for part in (slug, safe_id) if part) or "untitled"
+
+
+_KEY = re.compile(r"file:[0-9a-f]{64}|[^\s:/]+:.+:\d+")
+
+
+def _is_url(text: str) -> bool:
+    return re.match(r"https?://", text) is not None
+
+
+def is_key(text: str) -> bool:
+    """Whether text is a Source key rather than a URL or a file."""
+    return (
+        not _is_url(text)
+        and not Path(text).expanduser().exists()
+        and _KEY.fullmatch(text) is not None
+    )
+
+
+def slug_of_key(key: str, title: str) -> str:
+    """The Export name of a stored Transcript: what `resolve` gives the same Source."""
+    if key.startswith("file:"):
+        return _slugify(title, key.removeprefix("file:"))
+    if key.startswith("path:"):
+        # A path would be cut to its first 12 characters, which many files share.
+        return _slugify(title, hashlib.sha256(key.encode()).hexdigest())
+    return _slugify(title, _key_id(key))
 
 
 def _build_options(browser: str | None, item: int, outtmpl: str | None = None) -> dict:
@@ -111,7 +137,7 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
             slug=_slugify(local.stem, digest),
             path=local.resolve(),
         )
-    if not re.match(r"https?://", source):
+    if not _is_url(source):
         raise SourceError(f"Not an existing file or an http(s) URL: {source}")
     try:
         with YoutubeDL(_build_options(browser, item)) as ydl:
@@ -136,6 +162,75 @@ def resolve(source: str, browser: str | None = None, item: int = 1) -> ResolvedS
         browser=browser,
         item=item,
     )
+
+
+def _safe_id(media_id: str) -> str:
+    """The id as an old folder name carried it: the part `_slugify` appends."""
+    return re.sub(r"[^\w-]+", "", media_id)[:12]
+
+
+def resolve_old(source: str, folder_name: str, browser: str | None = None) -> str:
+    """The Source key of the Source an old Transcript folder recorded, without downloading.
+
+    A URL is keyed by what yt-dlp says today, but only for the entry whose id the old folder
+    name ends with: the old tool named folders `<title>-<id[:12]>`, and a feed's Item numbers
+    move when newer episodes arrive. A local file that exists is keyed by its content when
+    recorded as an absolute path. Anything else is keyed by the path as recorded
+    (`path:<path>:1`, shaped like a URL key so a parser splits it the same way); a relative
+    path is never hashed because it points at whatever sits in the current folder.
+    """
+    if _is_url(source):
+        return _resolve_old_url(source, folder_name, browser)
+    local = Path(source).expanduser()
+    if not local.is_absolute():
+        print(
+            f"{folder_name}: recorded as the relative path {source}, so it is keyed by that "
+            "path and not matched to a file",
+            file=sys.stderr,
+        )
+        return f"path:{source}:1"
+    if local.is_file():
+        return resolve(str(local)).key
+    return f"path:{local}:1"
+
+
+def _resolve_old_url(source: str, folder_name: str, browser: str | None) -> str:
+    resolved = resolve(source, browser)
+    if _id_matches(_key_id(resolved.key), folder_name):
+        return resolved.key
+    try:
+        options = {**_build_options(browser, 1), "extract_flat": "in_playlist"}
+        del options["playlist_items"]
+        with YoutubeDL(options) as ydl:
+            info = ydl.extract_info(source, download=False)
+    except DownloadError as error:
+        raise SourceError(_explain(error, browser)) from error
+    entries = [e for e in info.get("entries") or [] if e]
+    found = [
+        e.get("playlist_index") or number
+        for number, e in enumerate(entries, start=1)
+        if _id_matches(str(e.get("id") or ""), folder_name)
+    ]
+    if not found:
+        raise SourceError(
+            f"no item of {source} has the media id this folder was named after, so it can't "
+            "be told which item this was (it may have been removed or moved)"
+        )
+    if len(found) > 1:
+        raise SourceError(f"more than one item of {source} matches this folder's media id")
+    again = resolve(source, browser, found[0])
+    if not _id_matches(_key_id(again.key), folder_name):
+        raise SourceError(f"item {found[0]} of {source} no longer has this folder's media id")
+    return again.key
+
+
+def _key_id(key: str) -> str:
+    return key.split(":", 1)[1].rsplit(":", 1)[0]
+
+
+def _id_matches(media_id: str, folder_name: str) -> bool:
+    safe = _safe_id(media_id)
+    return bool(safe) and folder_name.endswith(safe)
 
 
 def fetch(

@@ -36,6 +36,32 @@ Downloaded media goes to `<library name>-media/` next to the Library (`library-m
 
 A progress bar on stderr follows the download, then Whisper (which only shows that it started and finished). A reused Transcript shows no bar. The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
 
+### `export` and `list`
+
+```sh
+uv run media-transcribe list
+uv run media-transcribe export 'https://youtu.be/jNQXAC9IVRw' --json -o ~/notes
+uv run media-transcribe export file:<sha256> -m tiny
+```
+
+`export <Source or Source key>` writes the Export of a stored Transcript without a Run and prints its path. A Source is resolved for its key from yt-dlp metadata only (no download; `--browser` and `--item` work as in a Run); a Source key such as `file:<sha256>` or `Youtube:jNQXAC9IVRw:1` needs no network. When several models hold a Transcript for the key, `-m` picks one and otherwise the newest is used. A key with no Transcript is an error that names the Run to do first. It takes `-o` and `--json` like a Run, and the `.txt` holds one Transcript per Source, so exporting another model overwrites the earlier file. A Source named `export`, `list` or `import` must be passed as `./name`. The date in `list` is the local date.
+
+`list` prints one tab-separated line per Transcript to stdout, newest first: Source key, title, date, duration and model. Neither command loads Whisper.
+
+### `import`
+
+```sh
+uv run media-transcribe import transcripts/
+```
+
+Moves the old Transcript folders (`<name>/transcript.json`, from before the Library) into the Library and leaves them in place, so you can check the result before deleting them. Each folder is reported on stderr, followed by a summary of imported, skipped and failed folders; nothing goes to stdout, and the exit code is 1 when any folder failed. Folders that always fail (a deleted video, a leftover media folder without `transcript.json`) keep it at 1 on every run.
+
+- A URL Source gets its Source key from yt-dlp metadata, without downloading. The old folders didn't record `--item`, so the Item is found from the folder name, which ends with the media id: the entry of the link with that id is used, wherever it sits in the list today. A folder whose id matches no entry, or several, fails and is reported, so a feed episode is never keyed as another one. Pass `--browser NAME` to read cookies for paid posts; cookies are used only with the flag.
+- A local Source recorded as an absolute path gets the content-hash key when the file still exists, else `path:<path>:1`. A relative recorded path is never hashed, because it would match whatever file sits in the current folder: it is keyed `path:<as recorded>:1`, with a warning on stderr.
+- Imported dates come from the modification time of the old `transcript.json`.
+- A folder whose Transcript is already in the Library (same Source key and model) is skipped with a line saying so, so importing twice adds nothing.
+- A folder without a readable `transcript.json` is reported and the import carries on.
+
 ## Agents in a sandbox
 
 Whisper needs the Metal GPU, and the sandbox of the Codex app and the ChatGPT app has none, so running the CLI from inside it fails. The MCP server `media-transcribe-mcp` runs on your Mac outside the sandbox and does the work for the agent.
