@@ -72,7 +72,7 @@ def test_the_language_is_sent_and_stored_when_given(openrouter, ffmpeg, tmp_path
 @pytest.mark.parametrize(
     ("name", "sent"),
     [
-        ("openrouter", "microsoft/mai-transcribe-2.5"),
+        ("openrouter", "moondream/parakeet-ultra"),
         ("openrouter/x-ai/grok-stt-2.0", "x-ai/grok-stt-2.0"),
         ("openrouter/fish-audio/transcribe-2-pro:free", "fish-audio/transcribe-2-pro:free"),
     ],
@@ -359,14 +359,79 @@ def test_audio_that_ffmpeg_cannot_read_fails_without_a_request(
     assert (tmp_path / "call.mp3").read_bytes() == b"x"
 
 
-def exported(openrouter, tmp_path, *words):
-    """The Export of an answer made of `(word, start, end)`."""
+def exported(openrouter, tmp_path, *words, said=None):
+    """The Export of an answer made of `(word, start, end)`, with `said` as its text."""
     openrouter.answer = {
-        "text": "".join(word for word, _, _ in words),
+        "text": "".join(word for word, _, _ in words) if said is None else said,
         "words": [{"word": word, "start": start, "end": end} for word, start, end in words],
     }
     path = pipeline.run(str(local(tmp_path)), tmp_path / "out", model=MAI)
     return path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("said", "words", "text"),
+    [
+        ("Ну, да. «Кто-то» ушёл…", "Ну да Кто то ушёл", "Ну, да.|«Кто-то» ушёл…"),
+        ("Он — врач (новый).", "Он — врач новый .", "Он — врач (новый)."),
+        ("<|speaker:0|> Hi.\nBye!", "Hi Bye", "Hi.|Bye!"),
+        ("<|speaker:0|> Hi.", "<|speaker:0|> Hi", "Hi."),
+        ("Oui ! » Il part.", "Oui Il part", "Oui ! »|Il part."),
+        ("Нет, 3.5 %. Да", "Нет 3 5 Да", "Нет, 3.5 %.|Да"),
+        ("在2024年，好。", "在 20 24 年 好", "在2024年，好。"),
+        ("「好」！我是", "「 好 」 ！ 我 是", "「好」！|我是"),
+        ("हिन्दी में।", "हिन्दी में", "हिन्दी में।"),
+        # Letters that differ: the words stay as they are.
+        ("Something else.", "Ну да", "Ну да"),
+    ],
+)
+def test_words_are_written_as_in_the_text(openrouter, ffmpeg, tmp_path, said, words, text):
+    timed = [(word, n * 0.1, n * 0.1 + 0.1) for n, word in enumerate(words.split())]
+    lines = exported(openrouter, tmp_path, *timed, said=said).splitlines()
+    assert "|".join(line.split("] ", 1)[1] for line in lines) == text
+
+
+@pytest.mark.parametrize(
+    ("said", "words", "lines"),
+    [
+        # Words without a space between them still part at a pause.
+        ("你好,我是王", [("你好", 0, 1), ("我是王", 61, 62)], [(0, 1), (61, 62)]),
+        (
+            "一共20个",
+            [("一共", 0, 1), ("20", 30, 31), ("个", 61, 62)],
+            [(0, 1), (30, 31), (61, 62)],
+        ),
+        ("Wait—what now", [("Wait", 0, 1), ("what", 40, 41), ("now", 41, 42)], [(0, 1), (40, 42)]),
+        # But a wrong time inside a word doesn't split it.
+        ("Кто-то", [(" Кто", 0, 1), ("-то", 3, 4)], [(0, 4)]),
+        ("3.5", [(" 3", 0, 1), (".5", 2.5, 3)], [(0, 3)]),
+        # A mark doesn't hide a pause, nor does an entry with no text.
+        (
+            "Hi, there",
+            [("Hi", 0, 0.5), (",", 0.5, 60), ("there", 60, 60.5)],
+            [(0, 0.5), (60, 60.5)],
+        ),
+        ("Hi there", [("Hi", 0, 0.5), ("", 0.5, 60), ("there", 60, 60.5)], [(0, 0.5), (60, 60.5)]),
+        ("Hi there", [("Hi", 0, 0.5), ("", None, None), ("there", 0.5, 1)], [(0, 1)]),
+    ],
+)
+def test_a_line_keeps_the_times_of_its_words(said, words, lines):
+    answer = {"text": said, "words": [{"word": w, "start": s, "end": e} for w, s, e in words]}
+    built = cloud.segments(cloud._words(answer, "openrouter/a/b"))
+    assert [(line.start, line.end) for line in built] == lines
+
+
+@pytest.mark.parametrize("stop", [".", ",", "…", "—"])
+def test_unspaced_text_with_other_marks_keeps_the_length_limit(stop):
+    words = [{"word": "你好", "start": n * 4, "end": n * 4 + 3.9} for n in range(200)]
+    answer = {"text": f"你好{stop}" * 200, "words": words}
+    built = cloud.segments(cloud._words(answer, "openrouter/a/b"))
+    assert max(line.end - line.start for line in built) <= 15
+    assert "".join(line.text for line in built) == answer["text"]
+
+
+def test_an_answer_of_only_a_tag_is_silence():
+    assert cloud._words({"text": "<|speaker:0|>", "words": []}, "openrouter/a/b") == []
 
 
 def test_words_returned_in_pieces_are_put_back_together(openrouter, ffmpeg, tmp_path):
@@ -408,7 +473,8 @@ def test_no_space_is_put_between_words_of_a_script_written_without_them(
     openrouter, ffmpeg, tmp_path, words, text
 ):
     timed = [(word, n * 0.1, n * 0.1 + 0.1) for n, word in enumerate(words)]
-    assert exported(openrouter, tmp_path, *timed) == f"[00:00:00] {text}\n"
+    # The text differs from the words, so it can't show where the spaces go.
+    assert exported(openrouter, tmp_path, *timed, said="x") == f"[00:00:00] {text}\n"
 
 
 @pytest.mark.parametrize("end", ["。", "？", "！", "。」"])

@@ -42,12 +42,27 @@ URL = "https://openrouter.ai/api/v1/audio/transcriptions"
 CREDITS_URL = "https://openrouter.ai/settings/credits"
 KEY_VARIABLE = "OPENROUTER_API_KEY"
 PREFIX = "openrouter"
-DEFAULT_MODEL = "microsoft/mai-transcribe-2.5"
-# Bare `openrouter` takes DEFAULT_MODEL, except for a language it doesn't list and Scribe does.
-# Read on 2026-12-27 from the "MAI-Transcribe supported languages" table, column 2.5, of
+DEFAULT_MODEL = "moondream/parakeet-ultra"
+# All the languages it knows; it writes nonsense for others, such as Chinese, and never says
+# which it heard. Read on 2026-12-27 from https://huggingface.co/moondream/parakeet-ultra.
+_DEFAULT_KNOWS = "bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk"
+DEFAULT_LANGUAGES = set(_DEFAULT_KNOWS.split())
+# What bare `openrouter` takes for another language, unless only Scribe lists it.
+WIDER_MODEL = "microsoft/mai-transcribe-2.5"
+# Some models, such as Qwen's, report the language they detect by name.
+_NAMES = (
+    "chinese:zh english:en cantonese:yue arabic:ar german:de french:fr spanish:es "
+    "portuguese:pt indonesian:id italian:it korean:ko russian:ru thai:th vietnamese:vi "
+    "japanese:ja turkish:tr hindi:hi malay:ms dutch:nl swedish:sv danish:da finnish:fi "
+    "polish:pl czech:cs filipino:fil persian:fa greek:el hungarian:hu macedonian:mk "
+    "romanian:ro"
+)
+_LANGUAGE_NAMES = dict(pair.split(":") for pair in _NAMES.split())
+# Scribe takes the languages it lists and WIDER_MODEL doesn't. Read on 2026-12-27 from the
+# "MAI-Transcribe supported languages" table, column 2.5, of
 # https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support and from
 # https://elevenlabs.io/docs/capabilities/speech-to-text. The codes are canonical ones (see
-# canonical_language). Norwegian is left to the default: MAI lists `nb`. A real Run showed that
+# canonical_language). Norwegian is left to WIDER_MODEL: MAI lists `nb`. A real Run showed that
 # Scribe returns word times; it is untested on speech in the languages of this table.
 _SCRIBE_ONLY = (
     "am ast be ceb ny ff lg ka ha ig ga kea km ku ky lo ln luo lb mt mi mn nso oc ps sn sd si so "
@@ -97,6 +112,8 @@ MESSAGE_LENGTH = 500
 _NAME = re.compile(rf"{PREFIX}(/[^/\s:]+/[^/\s:]+(:[^/\s:]+)?)?")
 _SENTENCE_END = (".", "?", "!", "…", "。", "？", "！")
 _CLOSING = "\"')]}»”’」』）】》"
+# What a model writes about the speech, such as <|speaker:0|>.
+_TAG = re.compile(r"<\|[^|<>]*\|>")
 # A long run of base64 is the audio, or a piece of it, quoted back.
 _BASE64 = re.compile(r"[A-Za-z0-9+/=]{64,}")
 # Scripts written without spaces between words, and their full-width punctuation.
@@ -236,11 +253,18 @@ def canonical_language(code: str) -> str:
     return _CANONICAL.get(code, code)
 
 
+def _detected(language: str) -> str:
+    """The code of a language as a model reports it: a code, or a name such as `russian`."""
+    return canonical_language(_LANGUAGE_NAMES.get(language.lower(), language))
+
+
 def full_name(model: str, language: str | None) -> str:
     """The `openrouter/<author>/<model>` a name stands for; language is a canonical code."""
     if model != PREFIX:
         return model
-    return f"{PREFIX}/{LANGUAGE_MODELS.get(language, DEFAULT_MODEL)}"
+    if language is None or language in DEFAULT_LANGUAGES:
+        return f"{PREFIX}/{DEFAULT_MODEL}"
+    return f"{PREFIX}/{LANGUAGE_MODELS.get(language, WIDER_MODEL)}"
 
 
 def require_key() -> str:
@@ -297,7 +321,7 @@ def run(
                 )
                 costs.append(_cost(said))
                 chunks.append((start, _words(said, model)))
-                languages.append(canonical_language(str(said.get("language") or "")))
+                languages.append(_detected(str(said.get("language") or "")))
                 if progress is not None:
                     progress(len(chunks) / len(starts))
         except CloudError as error:
@@ -559,7 +583,7 @@ def segments(words: Sequence[Word]) -> tuple[Segment, ...]:
         line = built[-1] if built else None
         if (
             line is None
-            or line[-1].text.rstrip(_CLOSING).endswith(_SENTENCE_END)
+            or line[-1].text.rstrip(f"{_CLOSING} ").endswith(_SENTENCE_END)
             # Rounded to milliseconds, so float noise can't move a limit.
             or round(word.start - line[-1].end, 3) >= PAUSE_SECONDS
             or round(word.end - line[0].start, 3) > SEGMENT_SECONDS
@@ -807,6 +831,83 @@ def _cost(answer: dict) -> float | None:
     return float(cost) if isinstance(cost, int | float) and math.isfinite(cost) else None
 
 
+def _letters(text: str) -> list[tuple[str, int]]:
+    """The letters and digits of text, each with the place of its character."""
+    return [
+        (letter, place)
+        for place, char in enumerate(text)
+        for letter in char.casefold()
+        if letter.isalnum()
+    ]
+
+
+def _as_written(text: str, raw: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """The words spelled as in the answer's text, which may alone have the punctuation.
+
+    A word starts with a space where the text has one, as Whisper's words do. Where the letters
+    of the text and of the words differ, the words stay as they are.
+    """
+    text = unicodedata.normalize("NFC", " ".join(text.split()))
+    letters = _letters(text)
+    spoken: list[tuple[list[tuple[str, int]], dict]] = []
+    for word, times in raw:
+        if own := _letters(unicodedata.normalize("NFC", word)):
+            spoken.append((own, times))
+        elif spoken and word.strip():  # a mark of its own: the text places it
+            before, held = spoken[-1]
+            spoken[-1] = (before, {**held, "end": _end_with_mark(held["end"], times["end"])})
+    if not spoken or [c for c, _ in letters] != [c for word, _ in spoken for c, _ in word]:
+        return raw
+    written, start, done = [], 0, 0
+    for word, times in spoken:
+        done += len(word)
+        if done == len(letters):
+            end = len(text)
+        else:
+            last, following = letters[done - 1][1], letters[done][1]
+            end = last + 1 + _break(text[last + 1 : following])
+        written.append((text[start:end], times))
+        start = end
+    # Even in a text without spaces, so that _words knows its pieces from its words.
+    written[0] = (f" {written[0][0].lstrip()}", written[0][1])
+    return written
+
+
+def _end_with_mark(end: float, mark_end: float) -> float:
+    """When a word ends with a mark of its own after it, whose time must not hide a pause."""
+    return max(end, mark_end) if mark_end - end < PAUSE_SECONDS else end
+
+
+def _joined(last: Word, piece: Word) -> Word | None:
+    """The two as one word, or None where a line may have to end between them."""
+    if not any(char.isalnum() for char in piece.text):
+        return Word(last.start, _end_with_mark(last.end, piece.end), last.text + piece.text)
+    before, after = last.text[-1], piece.text[0]
+    unspaced = _UNSPACED.match(before) or _UNSPACED.match(after)
+    # In "real" + "ity" or "Кто" + "-то" a pause is a wrong time, not the end of a line.
+    may_part = unspaced or before in "—–…"
+    if may_part and round(piece.start - last.end, 3) >= PAUSE_SECONDS:
+        return None
+    if unspaced and last.text.rstrip(_CLOSING).endswith(_SENTENCE_END):
+        return None
+    if round(piece.end - last.start, 3) > SEGMENT_SECONDS:
+        return None
+    return Word(last.start, max(last.end, piece.end), last.text + piece.text)
+
+
+def _break(between: str) -> int:
+    """Where the next word begins in what stands between the letters of two words."""
+    if ended := re.search(
+        rf"[{re.escape(''.join(_SENTENCE_END))}]\S*(\s+[»”’)\]]+)?(?=\s)", between
+    ):
+        return ended.end()
+    if spaces := list(re.finditer(r"\s+", between)):
+        return spaces[-1].start()
+    if opening := re.search(r"[(\[{«„“‘（「『【《〈]", between):
+        return opening.start()
+    return len(between)
+
+
 def _words(answer: dict, model: str) -> list[Word]:
     """The words of an answer. Silence has none; text without word times is an error.
 
@@ -815,11 +916,13 @@ def _words(answer: dict, model: str) -> list[Word]:
     """
     words: list[Word] = []
     try:
-        raw = [(w["word"], w) for w in answer.get("words") or []]
+        said = _TAG.sub(" ", str(answer.get("text") or ""))
+        raw = [(_TAG.sub("", w["word"]), w) for w in answer.get("words") or []]
+        raw = _as_written(said, raw)
         marked = any(text.startswith(" ") for text, _ in raw)
         boundary = False
         for text, times in raw:
-            piece = text.strip()
+            piece = " ".join(text.split())
             boundary = boundary or text.startswith(" ")
             if not piece:
                 continue
@@ -827,12 +930,15 @@ def _words(answer: dict, model: str) -> list[Word]:
             if not (math.isfinite(word.start) and math.isfinite(word.end)):
                 raise ValueError("a time that is no number")
             # Unspaced scripts read the same either way, and stay apart so a line can end.
-            if marked and words and not boundary and not _unspaced(words[-1].text, piece):
-                last = words.pop()
-                word = Word(last.start, max(last.end, word.end), last.text + piece)
-            words.append(word)
+            piece_of_last = (
+                marked and words and not boundary and not _unspaced(words[-1].text, piece)
+            )
+            if piece_of_last and (together := _joined(words[-1], word)):
+                words[-1] = together
+            else:
+                words.append(word)
             boundary = False
-        complete = bool(words) or not str(answer.get("text") or "").strip()
+        complete = bool(words) or not said.strip()
     except (LookupError, TypeError, ValueError, AttributeError):
         complete = False
     if not complete:

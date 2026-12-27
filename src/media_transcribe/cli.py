@@ -30,7 +30,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "-m", "--model", type=_model, default="turbo", help=f"default turbo: {pipeline.MODEL_FORMS}"
     )
-    parser.add_argument("-l", "--language", help="language code such as ru; detected if omitted")
+    parser.add_argument(
+        "-l",
+        "--language",
+        help="language code such as ru; detected if omitted. With -m openrouter, "
+        "give it for speech outside the 25 languages the README names, such as zh",
+    )
     parser.add_argument(
         "--browser",
         help="read this browser's cookies for paid content, e.g. firefox; off unless set",

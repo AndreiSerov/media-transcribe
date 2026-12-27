@@ -11,6 +11,7 @@ from media_transcribe.transcript import Segment, Transcript
 
 MAI = "openrouter/microsoft/mai-transcribe-2.5"
 SCRIBE = "openrouter/elevenlabs/scribe-v3"
+ULTRA = "openrouter/moondream/parakeet-ultra"
 GROK = "openrouter/x-ai/grok-stt-2.0"
 
 
@@ -23,10 +24,18 @@ def local(tmp_path):
 @pytest.mark.parametrize(
     ("language", "model"),
     [
-        (None, MAI),
-        ("ru", MAI),
+        (None, ULTRA),
+        ("ru", ULTRA),
+        ("rus", ULTRA),
+        ("pl", ULTRA),
+        # Scribe lists Maltese too, but the default costs less.
+        ("mt", ULTRA),
+        # The default model writes nonsense for these.
+        ("zh", MAI),
+        ("zho", MAI),
+        ("ja", MAI),
         ("tlh", MAI),
-        # MAI lists Norwegian only as `nb`, but every code of it stays on the default.
+        # MAI lists Norwegian only as `nb`, but every code of it stays on it.
         ("no", MAI),
         ("nb", MAI),
         ("nn", MAI),
@@ -107,7 +116,7 @@ def test_force_transcribes_again_with_the_model_chosen_by_language(openrouter, f
     transcribed(tmp_path, GROK)
     says(openrouter, "again")
     assert read(transcribed(tmp_path, "openrouter", force=True)) == "again"
-    assert openrouter.sent()[-1]["model"] == "microsoft/mai-transcribe-2.5"
+    assert openrouter.sent()[-1]["model"] == "moondream/parakeet-ultra"
 
 
 def test_a_waiting_bare_run_returns_the_cloud_transcript_another_run_stored(
@@ -183,3 +192,11 @@ def test_list_shows_the_full_name_of_the_chosen_model(openrouter, ffmpeg, tmp_pa
     capsys.readouterr()
     assert cli.main(["list"]) == 0
     assert capsys.readouterr().out.rstrip("\n").split("\t")[-1] == SCRIBE
+
+
+def test_a_language_detected_by_name_is_stored_as_its_code(openrouter, ffmpeg, tmp_path):
+    openrouter.answer = {**openrouter.answer, "language": "Russian"}
+    transcribed(tmp_path, "openrouter")
+    assert pipeline.list_transcripts()[0].transcript.language == "ru"
+    transcribed(tmp_path, "openrouter", language="ru")
+    assert len(openrouter.requests) == 1

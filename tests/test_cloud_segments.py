@@ -42,10 +42,19 @@ def test_no_words_give_no_segments():
     assert cloud.segments([]) == ()
 
 
-@pytest.mark.parametrize("name", ["mai-transcribe-2.5.json", "grok-stt-2.0.json"])
+@pytest.mark.parametrize(
+    "name", ["mai-transcribe-2.5.json", "grok-stt-2.0.json", "parakeet-ultra.json"]
+)
 def test_no_word_of_a_real_answer_is_lost_or_repeated(name):
     answer = load(name)
     built = cloud.segments([Word(w["start"], w["end"], w["word"]) for w in answer["words"]])
     # Against the words, not `text`: Grok's two differ in punctuation.
     assert " ".join(s.text for s in built).split() == [w["word"] for w in answer["words"]]
     assert all(s.end - s.start <= 15 for s in built)
+
+
+def test_a_real_answer_gets_the_punctuation_only_its_text_has():
+    answer = load("qwen3-asr-1.7b.json")
+    built = cloud.segments(cloud._words(answer, "openrouter/a/b"))
+    assert " ".join(s.text for s in built) == answer["text"]
+    assert built[0].text == "All right, so here we are, one of the elephants."

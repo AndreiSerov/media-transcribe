@@ -65,7 +65,7 @@ def run(tmp_path, model, language):
 
 def test_the_table_holds_what_scribe_lists_and_mai_does_not_except_norwegian():
     scribe = {TWO_LETTER.get(code, code) for code in re.findall(r"\(([a-z]{3})\)", SCRIBE)}
-    # MAI lists Norwegian as `nb` and Scribe as `nor`; it stays on the default model.
+    # MAI lists Norwegian as `nb` and Scribe as `nor`; it stays on MAI.
     assert set(cloud.LANGUAGE_MODELS) == scribe - set(MAI.split()) - {"no"}
     assert set(cloud.LANGUAGE_MODELS.values()) == {"elevenlabs/scribe-v3"}
 
