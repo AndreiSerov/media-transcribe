@@ -482,7 +482,7 @@ def test_calls_joined_to_one_run_each_get_progress_on_their_own_token(tmp_path):
         async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
             arguments = {"source": "progressslow", "out": str(tmp_path)}
             tg.start_soon(lambda: collect_progress(client, arguments, first))
-            await anyio.to_thread.run_sync(wait_until, lambda: starts(tmp_path))
+            await anyio.to_thread.run_sync(wait_until, lambda: first)
             tg.start_soon(lambda: collect_progress(client, arguments, second))
             await anyio.sleep(0.3)
             (tmp_path / "release").touch()
