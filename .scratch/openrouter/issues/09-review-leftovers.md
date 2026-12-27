@@ -1,34 +1,13 @@
 # 09: Review leftovers
 
-**What to build:** Minor findings of the reviews, collected so that they don't hold up the tickets. None gives a wrong result on an answer seen so far.
+**What to build:** The review findings that touch privacy, money or a misleading message. The other minor findings wait in ticket 10.
 
 **Blocked by:** 03, 04, 05, 06, 07
 
 **Status:** ready-for-agent
 
-From the review of 02 (all confirmed on made-up input):
-
-- [ ] Take the spacing between words from the answer's own `text` when its characters match the words. Without it, an answer where no word starts with a space splits numbers and Latin pieces in Chinese text (`在 20 24 年`), and one stray leading space glues a whole answer together (`Hellotheremyfriend`).
-- [ ] A closing mark returned as its own word (`」`, a second `！`) stays on the line it closes.
-- [ ] Curly quotes and `…` get no spaces around them inside Chinese text.
-- [ ] An empty MP3 no longer garbles the error message (the base64 removal replaces an empty string).
-
-From the review of 04 (all confirmed, each pays twice for one recording):
-
-- [ ] Codes of languages on neither provider's list count as one too (`eu`/`eus`/`baq`, `sq`/`alb`, `bo`/`tib` and about 85 more ISO 639 pairs), because a full name can use a model that knows them. The README sentence about this limit goes.
-- [ ] Other codes in real use: `cmn` counts as `zh`, `jw` as `jv`, `iw` as `he`, `in` as `id`, and a region such as `en-US` is dropped.
-- [ ] A detected language reported by name (`english`) is stored as its code.
-
-From the review of 06:
-
-- [ ] `test_the_cloud_lock_is_no_other_librarys_whisper_lock` has a final assertion that can never fail by itself; drop it.
-
-From the review of 07 (all confirmed):
-
-- [ ] A key variable holding a byte that is not valid UTF-8 no longer fails every Run, local ones included. `read_stderr` measures it with `os.fsencode`.
-- [ ] A `marker` in the child's answer that is a list or an object no longer hides the error text.
-- [ ] The docstring of `tests/stub_child.py` lists the modes `keycyrillic` and `mentions`, and says that `slow` also writes `out`.
-
-For the user to decide: in the MCP server, a call with `force` that joins a running call without it can get the old stored Transcript, and is not told. The README documents that they share a Run, and it was so before the Cloud models.
-
-Known and left alone: two Libraries in one folder that differ only in extension (`library.db`, `library.sqlite`) share their Media folders. It was so before the Cloud Runs, and changing it would rename the documented `library-media/`.
+- [ ] Cancelling a Cloud Run through the MCP server leaves no copy of the recording in the temporary folder. Now the child is killed, so its `recording.mp3` stays.
+- [ ] A request that runs over the overall limit is closed before its retry is sent, so one Chunk never has two requests open.
+- [ ] When a try that timed out may have been paid for, the cost line says "at least", because the sum may be short.
+- [ ] Media without any audio samples gives a clear error before anything is sent. Now ffmpeg writes an empty MP3 and an empty request goes out.
+- [ ] An `OPENROUTER_API_KEY` holding a byte that is not valid UTF-8 no longer fails every Run through the MCP server, local ones included. `read_stderr` measures it with `os.fsencode`.
