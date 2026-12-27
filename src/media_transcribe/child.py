@@ -2,8 +2,9 @@
 
 `python -m media_transcribe.child '<json options>'`. Stdout is JSON Lines: progress events,
 `{"progress": {"stage": ..., "fraction": ...}}`, then exactly one result line, `{"ok": true,
-"path": ...}` or `{"ok": false, "error": ...}` for a UserError. Stderr is a log. The process
-exits when its stdin reaches EOF, which is how it learns the MCP server died.
+"path": ...}` or `{"ok": false, "error": ...}` for a UserError, with `"marker": ...` when the
+error has one. Stderr is a log. The process exits when its stdin reaches EOF, which is how it
+learns the MCP server died.
 """
 
 import json
@@ -79,6 +80,8 @@ def main(argv: list[str]) -> int:
         line = {"ok": True, "path": str(path.resolve())}
     except UserError as error:
         line = {"ok": False, "error": str(error)}
+        if error.marker:
+            line["marker"] = error.marker
     write(line)
     result.close()
     return 0

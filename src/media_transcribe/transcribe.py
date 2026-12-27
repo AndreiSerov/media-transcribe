@@ -22,6 +22,12 @@ class TranscribeError(UserError):
     """Whisper could not run in this process."""
 
 
+class NoLocalModelError(TranscribeError):
+    """This machine has no local models; the message offers a Cloud model."""
+
+    marker = "no_local_model"
+
+
 def on_apple_silicon() -> bool:
     """The only machine with the local models. Tests replace this to play either machine."""
     return sys.platform == "darwin" and platform.machine() == "arm64"
@@ -30,7 +36,7 @@ def on_apple_silicon() -> bool:
 def require_local_model(model: str) -> None:
     """Fail where this machine can't run the local model, before anything is downloaded."""
     if not on_apple_silicon():
-        raise TranscribeError(
+        raise NoLocalModelError(
             f"The local model {model} needs a Mac with Apple Silicon. "
             "Pass -m openrouter to transcribe in the cloud, which uploads the audio."
         )
