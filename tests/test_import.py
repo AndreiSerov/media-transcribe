@@ -178,7 +178,7 @@ def test_importing_a_missing_folder_is_an_error(tmp_path, capsys):
 
 def test_the_librarys_own_media_folders_are_not_reported(tmp_path, capsys, library_db):
     old = library_db.parent
-    for name in ("library-media", "library-cloud-media"):
+    for name in ("library-media", "library-media/cloud"):
         (old / name / "some-video").mkdir(parents=True)
     old_folder(old, "call", slim_json("/gone/call.mp3"))
     assert cli.main(["import", str(old)]) == 0

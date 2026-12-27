@@ -61,7 +61,8 @@ def run(
         )
         raise UserError(f"ffmpeg is required: {how}")
     language = language.lower() if language else None
-    if cloud.is_cloud_name(model):
+    in_cloud = cloud.is_cloud_name(model)
+    if in_cloud:
         model = cloud.full_name(model, language)
     resolved = sources.resolve(source, browser, item)
     resolved_at = time.time()
@@ -71,7 +72,6 @@ def run(
         if stored is not None:
             _say_reused(stored, model)
         else:
-            in_cloud = cloud.is_cloud_name(model)
             if in_cloud:
                 cloud.require_key()
             else:
@@ -84,7 +84,9 @@ def run(
                 if stored is not None:
                     _say_reused(stored, model)
                 else:
-                    stored = _transcribe(lib, resolved, source, model, language, progress)
+                    stored = _transcribe(
+                        lib, resolved, source, model, language, progress, in_cloud=in_cloud
+                    )
         return _write_export(stored, out, resolved.slug, with_json)
     finally:
         lib.close()
@@ -145,8 +147,9 @@ def _write_export(stored: library.Stored, out: Path, slug: str, with_json: bool)
 
 
 def _say_waiting(in_cloud: bool) -> None:
-    busy_with = "a Cloud model" if in_cloud else "Whisper"
-    print(f"waiting for another Run that is using {busy_with}", file=sys.stderr)
+    # The other Run may still be downloading, so say its kind, not what it is busy with.
+    ahead = "a Cloud Run" if in_cloud else "a local Run"
+    print(f"waiting for another Run to finish ({ahead})", file=sys.stderr)
 
 
 def _say_reused(stored: library.Stored, model: str) -> None:
@@ -185,10 +188,16 @@ def _stage(report: Progress, name: str) -> Iterator[Callable[[float | None], Non
         report(name, 1.0)
 
 
-def _media_folder(lib: library.Library, in_cloud: bool) -> Path:
-    """Where Runs download to. One per queue, so a local and a Cloud Run never share files."""
-    kind = "cloud-media" if in_cloud else "media"
-    return lib.path.with_name(f"{lib.path.stem}-{kind}")
+def _media_root(lib: library.Library) -> Path:
+    return lib.path.with_name(f"{lib.path.stem}-media")
+
+
+def _media_folder(lib: library.Library, slug: str, *, in_cloud: bool) -> Path:
+    """Where a Run downloads to. A local and a Cloud Run of one Source never share it."""
+    if in_cloud:
+        return _media_root(lib) / "cloud" / slug
+    # A slug has no dot, so "cloud.local" is no other Source's; macOS folds "Cloud" to "cloud".
+    return _media_root(lib) / ("cloud.local" if slug.casefold() == "cloud" else slug)
 
 
 def _transcribe(
@@ -198,9 +207,11 @@ def _transcribe(
     model: str,
     language: str | None,
     progress: Progress | None,
+    *,
+    in_cloud: bool,
 ) -> library.Stored:
     # Next to the Library, so a failed download is still there for the rerun to resume.
-    folder = _media_folder(lib, cloud.is_cloud_name(model)) / resolved.slug
+    folder = _media_folder(lib, resolved.slug, in_cloud=in_cloud)
     report = progress or (lambda stage, fraction: None)
     if isinstance(resolved, sources.ResolvedUrl):
         with _stage(report, "download") as update:
@@ -209,7 +220,7 @@ def _transcribe(
         media = sources.fetch(resolved, folder)
     print(f"Transcribing with {model}: {media.path.name}", file=sys.stderr)
     with _stage(report, "transcribe") as update:
-        if cloud.is_cloud_name(model):
+        if in_cloud:
             transcript = _run_cloud(media.path, model, language, update)
         else:
             transcript = transcribe.run(media.path, model=model, language=language, progress=update)
@@ -264,11 +275,11 @@ def import_folder(folder: Path, *, browser: str | None = None) -> ImportSummary:
         if (folder / "transcript.json").exists():
             folders = [folder]
         else:
-            media = {_media_folder(lib, in_cloud).name for in_cloud in (False, True)}
+            media = _media_root(lib).name
             folders = sorted(
                 p
                 for p in folder.iterdir()
-                if p.is_dir() and not p.name.startswith(".") and p.name not in media
+                if p.is_dir() and not p.name.startswith(".") and p.name != media
             )
         outcomes = [_import_one(lib, old, browser) for old in folders]
     finally:

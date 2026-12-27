@@ -63,7 +63,8 @@ class Library:
         only when another process holds the lock.
         """
         # The Whisper lock keeps its name, so an older version running alongside still queues.
-        suffix = "cloud.lock" if cloud else "lock"
+        # The cloud one doesn't end in ".lock", so it is no Library's Whisper lock.
+        suffix = "lock.cloud" if cloud else "lock"
         lock_path = self.path.with_name(f"{self.path.name}.{suffix}")
         try:
             handle = lock_path.open("a")

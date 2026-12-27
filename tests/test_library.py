@@ -201,6 +201,21 @@ def test_the_cloud_lock_is_a_second_file_next_to_the_database_and_stays(library_
     with lib.run_lock(lambda: None), lib.run_lock(lambda: None, cloud=True):
         pass
     assert sorted(p.name for p in library_db.parent.iterdir() if "lock" in p.name) == [
-        f"{library_db.name}.cloud.lock",
         f"{library_db.name}.lock",
+        f"{library_db.name}.lock.cloud",
     ]
+
+
+def test_the_cloud_lock_is_no_other_librarys_whisper_lock(library_db, monkeypatch):
+    lib = library.open_library()
+    monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(library_db.with_name("library.db.cloud")))
+    other = library.open_library()
+    waits = []
+
+    def waited():
+        waits.append(1)
+        pytest.fail("waited for another Library's lock")
+
+    with lib.run_lock(lambda: None, cloud=True), other.run_lock(waited):
+        pass
+    assert waits == []

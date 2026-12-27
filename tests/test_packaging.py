@@ -47,7 +47,7 @@ def test_the_lock_file_installs_the_apple_libraries_only_on_apple_silicon(name):
 
 def test_ci_runs_the_check_on_linux_and_macos():
     workflow = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
-    for needed in ("ubuntu-latest", "macos-latest", "scripts/check", "ripgrep"):
+    for needed in ("ubuntu-latest", "macos-latest", "scripts/check", "ripgrep", "timeout-minutes"):
         assert needed in workflow
 
 
@@ -80,6 +80,6 @@ def test_an_import_contract_keeps_the_http_client_in_the_cloud_module():
 
 def test_the_readme_names_both_run_locks_and_both_media_folders():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for name in ("library.db.lock", "library.db.cloud.lock", "library-media/"):
+    for name in ("library.db.lock", "library.db.lock.cloud", "library-media/"):
         assert f"`{name}`" in readme
-    assert "`library-cloud-media/`" in readme
+    assert "`library-media/cloud/`" in readme

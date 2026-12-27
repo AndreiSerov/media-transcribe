@@ -157,7 +157,7 @@ def test_a_url_is_downloaded_and_the_media_deleted_after_the_run(
     stages = []
     pipeline.run(url, tmp_path, model=MAI, progress=lambda *event: stages.append(event))
     assert stages[-2:] == [("transcribe", None), ("transcribe", 1.0)]
-    assert not list(library_db.with_name("library-cloud-media").iterdir())
+    assert not list((library_db.with_name("library-media") / "cloud").iterdir())
 
 
 @pytest.mark.parametrize("first", ["tiny", MAI])
@@ -200,10 +200,53 @@ def test_a_failed_cloud_run_keeps_its_media_for_the_rerun(
     openrouter.status = 402
     assert cli.main([url, "-o", str(tmp_path), "-m", MAI]) == 1
     (kept,) = library_db.parent.rglob("source.m4a")
-    assert kept.relative_to(library_db.parent).parts[0] == "library-cloud-media"
+    assert kept.relative_to(library_db.parent).parts[:2] == ("library-media", "cloud")
     openrouter.status = 200
     assert cli.main([url, "-o", str(tmp_path), "-m", MAI]) == 0
     assert not kept.exists()
+
+
+def test_a_cloud_run_leaves_another_librarys_local_media_alone(
+    openrouter, ffmpeg, ytdlp, monkeypatch, library_db, tmp_path
+):
+    """A Library may be named like another one plus `-cloud`."""
+    ytdlp.result = load("youtube-video.json")
+    url = "https://youtu.be/nBVuemyrMgE"
+    kept = []
+
+    def whisper(path, **options):
+        monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(library_db))
+        pipeline.run(url, tmp_path / "other", model=MAI)
+        kept.append(Path(path).exists())
+        return RESULT
+
+    fake_whisper(monkeypatch, whisper)
+    monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(library_db.with_name("library-cloud.db")))
+    pipeline.run(url, tmp_path / "out", model="tiny")
+    assert kept == [True]
+
+
+@pytest.mark.parametrize("title", ["cloud", "Cloud"])
+def test_a_local_runs_media_folder_is_never_the_cloud_folder(
+    openrouter, ffmpeg, ytdlp, monkeypatch, library_db, tmp_path, title
+):
+    """A Source can be named `cloud`; macOS folds the case of folder names."""
+    ytdlp.result = load("youtube-video.json")
+    openrouter.status = 402
+    assert cli.main(["https://youtu.be/nBVuemyrMgE", "-o", str(tmp_path), "-m", MAI]) == 1
+    (cloud_media,) = library_db.parent.rglob("source.m4a")
+    # An id with nothing fit for a file name leaves the title as the whole folder name.
+    ytdlp.result = {**ytdlp.result, "title": title, "id": "..."}
+    folders = []
+
+    def whisper(path, **options):
+        folders.append(Path(path).parent)
+        return RESULT
+
+    fake_whisper(monkeypatch, whisper)
+    pipeline.run("https://youtu.be/other", tmp_path / "out", model="tiny")
+    assert folders[0].name.casefold() != "cloud"
+    assert cloud_media.exists()
 
 
 def test_a_missing_key_fails_before_the_download(ffmpeg, ytdlp, tmp_path, capsys):
