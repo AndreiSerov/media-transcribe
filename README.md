@@ -31,7 +31,7 @@ To run it from any folder, install it with `uv tool install --editable .`.
 | `--browser` | Browser to read cookies from, needed for paid content |
 | `--item` | Item number in a multi-video post or feed, `1` by default |
 
-Every Transcript is stored in the Library, one SQLite database, keyed by what the Source is: the extractor, media id and item for a URL, and the content hash for a local file. `watch?v=X`, `youtu.be/X` and `&t=30` are one Source, and a renamed file is too. A second Run of a Source with the same model, and the same language or none asked for, returns the stored Transcript without transcribing. A different model or explicit language transcribes again, and `--force` redoes it.
+Every Transcript is stored in the Library, one SQLite database, keyed by what the Source is: the extractor, media id and item for a URL, and the content hash for a local file. `watch?v=X`, `youtu.be/X` and `&t=30` are one Source, and a renamed file is too. A second Run of a Source with the same model, and the same language or none asked for, returns the stored Transcript without transcribing (bare `openrouter` takes any Cloud model's, see [Cloud models](#cloud-models)). A different model or explicit language transcribes again, and `--force` redoes it.
 
 The Library is at `$MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in this checkout. Set the variable on a server, for example to a file in `/var/lib/media-transcribe`; the folder must exist. Back it up with the `.db` file (and its `-wal` file while a Run is going). Next to it sits `library.db.lock` (named after the database), which the Runs lock to take turns; it is never deleted, so leave it be. Only one Run uses Whisper at a time on the machine: the others print `waiting for another Run` on stderr, then usually find the Transcript ready.
 
@@ -51,7 +51,14 @@ export OPENROUTER_API_KEY=...
 uv run media-transcribe ~/Downloads/call.m4a -m openrouter/x-ai/grok-stt-2.0
 ```
 
-`-m openrouter/<author>/<model>` sends the audio to that speech-to-text model on OpenRouter; the last part may carry a suffix such as `:free`. `-m openrouter` alone means `openrouter/microsoft/mai-transcribe-2.5`. The default stays local, and nothing is uploaded unless you name a Cloud model.
+`-m openrouter/<author>/<model>` sends the audio to that speech-to-text model on OpenRouter; the last part may carry a suffix such as `:free`. The default stays local, and nothing is uploaded unless you name a Cloud model.
+
+`-m openrouter` alone picks the model for you:
+
+- **Choice:** `openrouter/microsoft/mai-transcribe-2.5`. With `-l` naming a language that model doesn't list and ElevenLabs' Scribe does, such as `ka` (Georgian), it takes `openrouter/elevenlabs/scribe-v3`. The two-letter and three-letter codes both work, and the table is in `cloud.py`. Scribe is untested here, so its word times aren't confirmed.
+- **Reuse:** the newest stored Transcript from any Cloud model is returned, and with `-l` the newest in that language. stderr names its model. A local Transcript is never returned, and `--force` transcribes again with the model chosen as above.
+
+A full name reuses only that model's Transcript.
 
 - **What leaves the machine:** the audio of the whole recording, as mono MP3 without the file's tags and chapters, with the language code if you give `-l`. It goes to OpenRouter and to a provider that may keep it. Don't use a Cloud model for audio you can't share, such as private conversations or paid content you may not pass on.
 - **Key:** read only from the `OPENROUTER_API_KEY` environment variable. The program doesn't load `.env`; `uv run --env-file .env media-transcribe ...` does. A stored Transcript is returned without a key or a request.
@@ -59,7 +66,7 @@ uv run media-transcribe ~/Downloads/call.m4a -m openrouter/x-ai/grok-stt-2.0
 - **Models:** the model must return word times. One that doesn't, such as `mistralai/voxtral-mini-transcribe-3-1`, gives an error after the request has been paid for.
 - **Length:** the recording goes in one request for now. Up to about 15 minutes is the supported length.
 
-The Transcript is stored under the full name, so `export -m` and `list` show it. The MCP tool takes local models only.
+The Transcript is stored under the full name, which `list` shows. `export -m` takes a full name, or `openrouter` for the newest Cloud Transcript. The MCP tool takes local models only.
 
 ### `export` and `list`
 

@@ -25,6 +25,17 @@ URL = "https://openrouter.ai/api/v1/audio/transcriptions"
 KEY_VARIABLE = "OPENROUTER_API_KEY"
 PREFIX = "openrouter"
 DEFAULT_MODEL = "microsoft/mai-transcribe-2.5"
+# Bare `openrouter` takes DEFAULT_MODEL, except for a language it doesn't list and Scribe does.
+# Read on 2026-12-27 from the "MAI-Transcribe supported languages" table, column 2.5, of
+# https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support and from
+# https://elevenlabs.io/docs/capabilities/speech-to-text. Each language has its ISO 639-1 code,
+# where there is one, and its ISO 639-3 code. Norwegian is left to the default: MAI lists `nb`.
+_SCRIBE_ONLY = (
+    "am amh ast be bel ceb ny nya ff ful lg lug ka kat ha hau ig ibo ga gle kea km khm ku kur "
+    "ky kir lo lao ln lin luo lb ltz mt mlt mi mri mn mon nso oc oci ps pus sn sna sd snd "
+    "so som tg tgk umb uz uzb wo wol xh xho zu zul"
+)
+LANGUAGE_MODELS = dict.fromkeys(_SCRIBE_ONLY.split(), "elevenlabs/scribe-v3")
 # Longer than the 60 seconds OpenRouter gives a provider, so its own error arrives.
 TIMEOUT_SECONDS = 180
 PAUSE_SECONDS = 1.0
@@ -88,7 +99,9 @@ def is_cloud_name(model: str) -> bool:
 
 def full_name(model: str, language: str | None) -> str:
     """The `openrouter/<author>/<model>` a Cloud model name stands for."""
-    return f"{PREFIX}/{DEFAULT_MODEL}" if model == PREFIX else model
+    if model != PREFIX:
+        return model
+    return f"{PREFIX}/{LANGUAGE_MODELS.get(language, DEFAULT_MODEL)}"
 
 
 def require_key() -> str:
