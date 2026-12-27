@@ -6,11 +6,11 @@
 
 **Status:** ready-for-agent
 
-- [ ] `mlx-whisper` and `huggingface-hub` are installed only on Apple Silicon, through platform markers, and the lock file is updated.
-- [ ] On other machines a Run with a local model fails after the Library lookup and before the download. The message names `-m openrouter`. A stored local Transcript is still returned there.
-- [ ] The check for the machine can be replaced in tests, so both cases are tested on both systems.
-- [ ] On a Mac without Metal (an agent's sandbox) the existing message about the MCP server is unchanged.
-- [ ] The missing-ffmpeg message suggests `brew` only on macOS and names the package on Linux.
-- [ ] The test that reads the installed `mlx-whisper` is skipped with a reason where the package isn't installed.
-- [ ] `scripts/check` passes on this Linux server, and CI runs it on Linux as well as macOS.
-- [ ] README and the Linux section of AGENTS.md match.
+- [x] `mlx-whisper` and `huggingface-hub` are installed only on Apple Silicon, through platform markers, and the lock file is updated.
+- [x] On other machines a Run with a local model fails after the Library lookup and before the download. The message names `-m openrouter`. A stored local Transcript is still returned there.
+- [x] The check for the machine can be replaced in tests, so both cases are tested on both systems.
+- [x] On a Mac without Metal (an agent's sandbox) the existing message about the MCP server is unchanged.
+- [x] The missing-ffmpeg message suggests `brew` only on macOS and names the package on Linux.
+- [x] The test that reads the installed `mlx-whisper` is skipped with a reason where the package isn't installed.
+- [x] `scripts/check` passes on this Linux server, and CI runs it on Linux as well as macOS.
+- [x] README and the Linux section of AGENTS.md match.

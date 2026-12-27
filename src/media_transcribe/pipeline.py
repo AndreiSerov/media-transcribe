@@ -23,8 +23,8 @@ RERESOLVE_AFTER_SECONDS = 600.0
 # A progress callback gets (stage, fraction). Stage is "download" (only for a URL) or
 # "transcribe"; a Run that reuses a Transcript reports nothing. Fraction is a float from 0 to 1,
 # or None while the stage has started but its size is unknown. Each stage ends with 1.0.
-# "transcribe" fractions come from Whisper's own bar, so they follow the audio; the last one
-# is 1.0, and the end event is sent once.
+# "transcribe" fractions come from Whisper's own bar, so they follow the audio, or are the share
+# of Chunks a Cloud model has done; the last one is 1.0, and the end event is sent once.
 Progress = Callable[[str, float | None], None]
 
 MODEL_FORMS = (

@@ -303,7 +303,8 @@ def run(
         except CloudError as error:
             if error.paid:
                 costs.append(error.cost)
-            error.paid, error.cost = bool(costs), _total(costs)
+            # A try that was sent and never answered may have been paid for too.
+            error.paid, error.cost = bool(costs or unanswered), _total(costs)
             error.short = bool(unanswered)
             raise
     spoken = _main_language(languages, [words for _, words in chunks])

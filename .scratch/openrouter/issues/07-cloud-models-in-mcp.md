@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] `model` accepts the same names as the CLI, and a wrong name gives the same message. The default stays `turbo`.
-- [ ] The tool description says that `openrouter` uploads the audio to OpenRouter, costs money, and is to be used only when the user asked for it.
-- [ ] The key reaches the child through the environment, never through its arguments or the log, checked by a test.
-- [ ] A missing key, or a local model on a machine that can't run it, comes back as the tool's error text.
-- [ ] README says where to set the key for the MCP server.
+- [x] `model` accepts the same names as the CLI, and a wrong name gives the same message. The default stays `turbo`.
+- [x] The tool description says that `openrouter` uploads the audio to OpenRouter, costs money, and is to be used only when the user asked for it.
+- [x] The key reaches the child through the environment, never through its arguments or the log, checked by a test.
+- [x] A missing key, or a local model on a machine that can't run it, comes back as the tool's error text.
+- [x] README says where to set the key for the MCP server.

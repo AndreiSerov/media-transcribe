@@ -146,4 +146,4 @@ Four models on four 5-minute cuts of public talks and an interview, scored again
 
 ### Linux server on 2026-12-27
 
-`uv` and Node are installed; `ffmpeg` is missing. YouTube audio downloaded without a sign-in in the morning; later the same day it answered "Sign in to confirm you're not a bot". The key is in the gitignored `.env`, which the program doesn't load: `uv run --env-file /home/bb/projects/media-transcribe/.env media-transcribe ...`. Don't print or read the file. `uv sync` and `scripts/check` have not been run here.
+`uv` and Node are installed; `ffmpeg` is missing. YouTube audio downloaded without a sign-in in the morning; later the same day it answered "Sign in to confirm you're not a bot". The key is in the gitignored `.env`, which the program doesn't load: `uv run --env-file .env media-transcribe ...`. Don't print or read the file. `uv sync` and `scripts/check` have not been run here.

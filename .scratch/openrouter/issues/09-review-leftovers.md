@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] Cancelling a Cloud Run through the MCP server leaves no copy of the recording in the temporary folder. Now the child is killed, so its `recording.mp3` stays.
-- [ ] A request that runs over the overall limit is closed before its retry is sent, so one Chunk never has two requests open.
-- [ ] When a try that timed out may have been paid for, the cost line says "at least", because the sum may be short.
-- [ ] Media without any audio samples gives a clear error before anything is sent. Now ffmpeg writes an empty MP3 and an empty request goes out.
-- [ ] An `OPENROUTER_API_KEY` holding a byte that is not valid UTF-8 no longer fails every Run through the MCP server, local ones included. `read_stderr` measures it with `os.fsencode`.
+- [x] Cancelling a Cloud Run through the MCP server leaves no copy of the recording in the temporary folder. Now the child is killed, so its `recording.mp3` stays.
+- [x] A request that runs over the overall limit is closed before its retry is sent, so one Chunk never has two requests open.
+- [x] When a try that timed out may have been paid for, the cost line says "at least", because the sum may be short.
+- [x] Media without any audio samples gives a clear error before anything is sent. Now ffmpeg writes an empty MP3 and an empty request goes out.
+- [x] An `OPENROUTER_API_KEY` holding a byte that is not valid UTF-8 no longer fails every Run through the MCP server, local ones included. `read_stderr` measures it with `os.fsencode`.

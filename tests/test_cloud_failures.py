@@ -240,6 +240,13 @@ def test_a_try_that_named_no_cost_leaves_the_total_known(openrouter, ffmpeg, run
     assert "Cost: $0.0200\n" in run()[1]
 
 
+def test_a_run_whose_every_try_went_unanswered_says_the_cost_is_unknown(openrouter, ffmpeg, run):
+    openrouter.error = TimeoutError("read timed out")
+    code, err = run()
+    assert code == 1
+    assert "Cost: unknown\n" in err
+
+
 @pytest.mark.parametrize("status", [200, 503])
 def test_no_line_shows_the_key_or_the_audio(openrouter, ffmpeg, run, status):
     quoted = f"Bearer {KEY}\nsaid {base64.b64encode(MP3).decode()}"

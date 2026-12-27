@@ -1,7 +1,7 @@
 [project]
 name = "media-transcribe"
 version = "0.1.0"
-description = "Transcribe audio from Boosty, YouTube, podcasts and local files on Apple Silicon"
+description = "Transcribe audio from Boosty, YouTube, podcasts and local files, on Apple Silicon or through OpenRouter"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
