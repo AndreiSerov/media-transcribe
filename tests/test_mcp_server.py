@@ -691,3 +691,90 @@ def test_the_log_of_a_crashed_cloud_run_does_not_hold_the_key(local_file, monkey
     text = result.content[0].text
     assert "RuntimeError: boom" in text
     assert KEY not in text and "***" not in text
+
+
+def test_a_key_cut_on_a_line_of_two_byte_letters_leaves_no_piece_in_the_log(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    result = call("transcribe", {"source": "keycyrillic"})
+    text = result.content[0].text
+    assert result.is_error and "жжж" in text
+    assert not any(KEY[start : start + 6] in text for start in range(len(KEY) - 5))
+
+
+def two_calls(out, first, second, *, children):
+    """Make the second call while the first one's Run is going; return the models children got."""
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            tg.start_soon(lambda: slow_call(client, out, **first))
+            await anyio.to_thread.run_sync(wait_until, lambda: starts(out))
+            tg.start_soon(lambda: slow_call(client, out, **second))
+            if children == 2:
+                await anyio.to_thread.run_sync(wait_until, lambda: len(starts(out)) == 2)
+            else:
+                await anyio.sleep(0.3)
+            (out / "release").touch()
+
+    anyio.run(go)
+    return (out / "models").read_text().split()
+
+
+FULL = "openrouter/microsoft/mai-transcribe-2.5"
+SCRIBE = "openrouter/elevenlabs/scribe-v3"
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ({"model": "openrouter", "force": True}, {"model": FULL, "force": True}),
+        ({"model": FULL, "force": True}, {"model": "openrouter", "force": True}),
+        (
+            {"model": "openrouter", "language": "ka", "force": True},
+            {"model": SCRIBE, "language": "KAT", "force": True},
+        ),
+        ({"model": "openrouter", "language": "ka"}, {"model": "openrouter", "language": "KAT"}),
+        ({"model": FULL, "language": "ka"}, {"model": FULL, "language": "KAT", "force": True}),
+    ],
+)
+def test_one_cloud_request_named_in_two_ways_shares_a_run(tmp_path, first, second):
+    # The child gets the agent's own name: the reuse rule of bare `openrouter` depends on it.
+    assert two_calls(tmp_path, first, second, children=1) == [first["model"]]
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        # Without force a bare call reuses any Cloud model's Transcript, a full name only its own.
+        ({"model": "openrouter"}, {"model": FULL}),
+        ({"model": "openrouter"}, {"model": FULL, "force": True}),
+        ({"model": "openrouter", "force": True}, {"model": FULL}),
+        ({"model": FULL, "force": True}, {"model": "openrouter"}),
+        ({"model": "openrouter", "force": True}, {"model": SCRIBE, "force": True}),
+        (
+            {"model": "openrouter", "language": "ka", "force": True},
+            {"model": FULL, "language": "ka", "force": True},
+        ),
+    ],
+)
+def test_cloud_calls_that_may_end_in_different_transcripts_do_not_share_a_run(
+    tmp_path, first, second
+):
+    assert len(two_calls(tmp_path, first, second, children=2)) == 2
+
+
+@pytest.mark.parametrize("error", ["OPENROUTER_API_KEY", "can't be sent"])
+def test_a_missing_or_unusable_key_is_left_to_the_user(local_file, monkeypatch, error):
+    monkeypatch.setattr(mcp_server, "CHILD_COMMAND", real_child(NO_METAL))
+    if error == "can't be sent":
+        monkeypatch.setenv("OPENROUTER_API_KEY", "ключ")
+    result = call("transcribe", local_file | {"model": "openrouter"})
+    text = result.content[0].text
+    assert result.is_error and error in text
+    assert "The user must set it in the MCP server's environment and restart the server" in text
+    assert "don't look for the key yourself" in text
+
+
+def test_the_advice_follows_the_kind_of_error_and_not_its_wording():
+    result = call("transcribe", {"source": "mentions"})
+    assert result.is_error
+    assert "Ask the user" not in result.content[0].text

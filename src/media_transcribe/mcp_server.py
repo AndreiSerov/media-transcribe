@@ -1,4 +1,7 @@
-"""MCP server: lets an agent in a sandbox run a Transcript where Metal is available.
+"""MCP server: lets an agent start a Run outside its sandbox.
+
+A local model needs the Metal GPU, and a Cloud model needs the network and the OpenRouter key;
+the Run gets what this server's process has.
 
 Stdout carries the protocol, so nothing in this process may print there. Each Run happens in a
 child process (`media_transcribe.child`), so this server never imports Whisper, survives a crash
@@ -22,7 +25,7 @@ import anyio.abc
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from media_transcribe import cloud, pipeline
+from media_transcribe import cloud, pipeline, transcribe
 from media_transcribe.errors import UserError
 
 server = MCPServer("media-transcribe")
@@ -30,10 +33,17 @@ server = MCPServer("media-transcribe")
 # argument. Tests replace it with a stub script.
 CHILD_COMMAND = [sys.executable, "-m", "media_transcribe.child"]
 _STDERR_LINES = 20
-_ASK_FIRST = (
-    f'In this tool that is model="{cloud.PREFIX}". Ask the user before using it: it uploads '
-    "the audio to OpenRouter and costs money."
-)
+# What an agent is told after an error of a kind, by the marker in the child's result line.
+_AGENT_NOTES = {
+    transcribe.NoLocalModelError.marker: (
+        f'In this tool that is model="{cloud.PREFIX}". Ask the user before using it: it '
+        "uploads the audio to OpenRouter and costs money."
+    ),
+    cloud.KeyUnusableError.marker: (
+        "The user must set it in the MCP server's environment and restart the server; don't "
+        "look for the key yourself."
+    ),
+}
 
 
 @server.tool(
@@ -80,8 +90,20 @@ async def transcribe_source(
         "browser": browser,
         "force": force,
     }
-    key = (source, model, language, item, browser, options["out"])
-    return await _join_or_start(key, options, ctx)
+    # Two calls share a Run only when it gives both what each asked for. A Cloud Run keeps one
+    # code per language, so calls that differ only in the code are the same. Bare `openrouter`
+    # and the full name it stands for are not: without `force` the bare one returns any Cloud
+    # model's stored Transcript, the full name only its own. With `force` both transcribe with
+    # that model, so they share by `forced_as`. A call kept apart and not forced looks in the
+    # Library again once it has waited for the lock.
+    code, forced_as = language, None
+    if cloud.is_cloud_name(model):
+        code = cloud.canonical_language(language) if language else None
+        if force:
+            full = cloud.full_name(model, code)
+            forced_as = (source, full, code, item, browser, options["out"])
+    key = (source, model, code, item, browser, options["out"])
+    return await _join_or_start(key, options, ctx, forced_as)
 
 
 @dataclasses.dataclass(eq=False)
@@ -94,6 +116,8 @@ class _Run:
     """
 
     key: tuple
+    # For a forced Cloud Run, the key with the full model name in place of the one asked for.
+    forced_as: tuple | None = None
     done: anyio.Event = dataclasses.field(default_factory=anyio.Event)
     waiters: int = 0
     path: str | None = None
@@ -112,9 +136,10 @@ class _Run:
 _runs: dict[tuple, _Run] = {}
 
 
-# Where each stage sits on the 0..1 scale of a progress notification. Whisper is the long part;
-# a local file has no download, so its scale starts at the end of that stage's share.
-# Download ends just below where Whisper starts, so the start of Whisper still grows the value.
+# Where each stage sits on the 0..1 scale of a progress notification. The transcription, by
+# Whisper or a Cloud model, gets the larger share; a local file has no download, so its scale
+# starts at the end of that stage's share. Download ends just below where the transcription
+# starts, so that start still grows the value.
 _STAGE_RANGE = {"download": (0.0, 0.29), "transcribe": (0.3, 1.0)}
 
 
@@ -150,10 +175,14 @@ async def _forward_progress(events: anyio.abc.ObjectReceiveStream, ctx: Context)
                 print(f"Progress notification failed: {error!r}", file=sys.stderr)
 
 
-async def _join_or_start(key: tuple, options: dict, ctx: Context | None = None) -> str:
+async def _join_or_start(
+    key: tuple, options: dict, ctx: Context | None = None, forced_as: tuple | None = None
+) -> str:
     run = _runs.get(key)
+    if run is None and forced_as is not None:
+        run = next((other for other in _runs.values() if other.forced_as == forced_as), None)
     if run is None:
-        run = _runs[key] = _Run(key)
+        run = _runs[key] = _Run(key, forced_as)
         run.task = asyncio.create_task(_drive(run, options))
     run.waiters += 1
     try:
@@ -162,8 +191,8 @@ async def _join_or_start(key: tuple, options: dict, ctx: Context | None = None) 
         run.waiters -= 1
         if run.waiters == 0 and not run.done.is_set():
             # The last call left: forget the Run now, so a new call starts its own, and stop it.
-            if _runs.get(key) is run:
-                del _runs[key]
+            if _runs.get(run.key) is run:
+                del _runs[run.key]
             assert run.task is not None
             run.scope.cancel()
             # Leave only once the child's group is dead.
@@ -272,9 +301,11 @@ async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
     async def read_stderr() -> None:
         # A cap can cut through a key and leave a piece that no longer matches. Keeping one
         # key's length more, then masking and cutting again, drops that piece.
-        keep = _PARTIAL_LINE_BYTES + len(os.environ.get(cloud.KEY_VARIABLE, ""))
+        keep = _PARTIAL_LINE_BYTES + len(os.environ.get(cloud.KEY_VARIABLE, "").encode())
         async for line in _lines(process.stderr, keep=keep):
-            tail.append(_mask_key(line)[-_PARTIAL_LINE_BYTES:])
+            # Cut by bytes, as the cap above does: a cut by characters would spare the piece.
+            masked = _mask_key(line).encode()
+            tail.append(masked[-_PARTIAL_LINE_BYTES:].decode(errors="replace"))
 
     try:
         async with anyio.create_task_group() as tg:
@@ -301,9 +332,8 @@ async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
         raise ToolError(f"The Run ended without a result (exit code {process.returncode}).\n{log}")
     if not result["ok"]:
         error = _mask_key(str(result["error"]))
-        # The shared error offers a CLI option, which an agent must not take up by itself.
-        if f"-m {cloud.PREFIX}" in error:
-            error = f"{error} {_ASK_FIRST}"
+        if note := _AGENT_NOTES.get(result.get("marker")):
+            error = f"{error} {note}"
         raise ToolError(error)
     return str(result["path"])
 

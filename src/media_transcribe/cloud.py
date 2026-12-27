@@ -95,6 +95,12 @@ class CloudError(UserError):
     cost: float | None = None
 
 
+class KeyUnusableError(CloudError):
+    """The OpenRouter key is missing or can't be sent."""
+
+    marker = "openrouter_key"
+
+
 class Word(NamedTuple):
     start: float
     end: float
@@ -129,10 +135,10 @@ def require_key() -> str:
     """The OpenRouter key, or an error that says to set it."""
     key = os.environ.get(KEY_VARIABLE, "").strip()
     if not key:
-        raise CloudError(f"Set {KEY_VARIABLE} to use a Cloud model.")
+        raise KeyUnusableError(f"Set {KEY_VARIABLE} to use a Cloud model.")
     # http.client would put a value it can't send into its own error message.
     if not (key.isascii() and key.isprintable()):
-        raise CloudError(f"{KEY_VARIABLE} holds characters that can't be sent; set it again.")
+        raise KeyUnusableError(f"{KEY_VARIABLE} holds characters that can't be sent; set it again.")
     return key
 
 
