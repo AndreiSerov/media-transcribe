@@ -129,6 +129,12 @@ class CloudError(UserError):
     retry_after: float | None = None  # the seconds OpenRouter asked to wait before that
 
 
+class KeyUnusableError(CloudError):
+    """The OpenRouter key is missing or can't be sent."""
+
+    marker = "openrouter_key"
+
+
 class Word(NamedTuple):
     start: float
     end: float
@@ -163,10 +169,10 @@ def require_key() -> str:
     """The OpenRouter key, or an error that says to set it."""
     key = os.environ.get(KEY_VARIABLE, "").strip()
     if not key:
-        raise CloudError(f"Set {KEY_VARIABLE} to use a Cloud model.")
+        raise KeyUnusableError(f"Set {KEY_VARIABLE} to use a Cloud model.")
     # http.client would put a value it can't send into its own error message.
     if not (key.isascii() and key.isprintable()):
-        raise CloudError(f"{KEY_VARIABLE} holds characters that can't be sent; set it again.")
+        raise KeyUnusableError(f"{KEY_VARIABLE} holds characters that can't be sent; set it again.")
     return key
 
 
@@ -502,7 +508,11 @@ def _to_mp3(audio: Path, target: Path) -> None:
     # No tags or chapters: they can hold names and places, which the request needn't carry.
     command += ["-vn", "-map_metadata", "-1", "-map_chapters", "-1"]
     # Else ffmpeg drops the silence before a track that starts late, or in a gap inside it.
-    command += ["-af", "aresample=async=1:first_pts=0"]
+    # But where timestamps jump back it trims the overlap, speech and all, so asetpts first
+    # moves such a frame to the end of the one before: ld(0) holds that end, in samples,
+    # which is the unit of PTS here (the time base of decoded audio is 1/sample rate).
+    after_the_last = "asetpts='st(1,max(PTS,ld(0)));st(0,ld(1)+NB_SAMPLES);ld(1)'"
+    command += ["-af", f"{after_the_last},aresample=async=1:first_pts=0"]
     command += ["-ac", "1", "-ar", "16000", "-b:a", "64k"]
     command += ["-reservoir", "0", "-write_xing", "0", "-id3v2_version", "0", str(target)]
     done = run_ffmpeg(command, check=False, capture_output=True)
