@@ -104,10 +104,18 @@ class Library:
         """The Transcript of this Source key from this model, or the newest when none is named."""
         if model is not None:
             return self.find(key, model=model, language=None)
+        return self.find_newest(key, prefix="", language=None)
+
+    def find_newest(self, key: str, *, prefix: str, language: str | None) -> Stored | None:
+        """The newest Transcript of this Source key whose model starts with prefix.
+
+        With a language, the newest one in that language.
+        """
         row = self._db.execute(
             f"select {_COLUMNS} from transcripts where source_key = ? "
+            "and substr(model, 1, length(?)) = ? and language = coalesce(?, language) "
             "order by created_at desc, id desc limit 1",
-            (key,),
+            (key, prefix, prefix, language),
         ).fetchone()
         return None if row is None else self._load(row)
 
