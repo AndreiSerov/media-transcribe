@@ -1,7 +1,7 @@
 """A Run through a Cloud model, seen through the Pipeline and the CLI."""
 
 import base64
-from http.client import RemoteDisconnected
+from http.client import BadStatusLine, RemoteDisconnected
 from pathlib import Path
 from urllib.error import URLError
 
@@ -268,3 +268,129 @@ def test_audio_that_ffmpeg_cannot_read_fails_without_a_request(
     assert "Invalid data found" in err
     assert openrouter.requests == []
     assert (tmp_path / "call.mp3").read_bytes() == b"x"
+
+
+def exported(openrouter, tmp_path, *words):
+    """The Export of an answer made of `(word, start, end)`."""
+    openrouter.answer = {
+        "text": "".join(word for word, _, _ in words),
+        "words": [{"word": word, "start": start, "end": end} for word, start, end in words],
+    }
+    path = pipeline.run(str(local(tmp_path)), tmp_path / "out", model=MAI)
+    return path.read_text(encoding="utf-8")
+
+
+def test_words_returned_in_pieces_are_put_back_together(openrouter, ffmpeg, tmp_path):
+    # The shape openai/whisper-large-v3 returns: a leading space marks a new word.
+    text = exported(
+        openrouter,
+        tmp_path,
+        (" Кто", 0.0, 0.2),
+        ("-то", 0.2, 0.4),
+        (" из", 0.5, 0.6),
+        ("-за", 0.6, 0.8),
+        (" real", 0.9, 1.0),
+        ("-life", 1.0, 1.2),
+        (" A", 1.3, 1.4),
+        ("+", 1.4, 1.5),
+        (".", 1.5, 1.6),
+    )
+    assert text == "[00:00:00] Кто-то из-за real-life A+.\n"
+    (stored,) = pipeline.list_transcripts()
+    assert stored.duration == 1.6
+
+
+# No real answer in a script written without spaces was seen; these words are made up.
+@pytest.mark.parametrize(
+    ("words", "text"),
+    [
+        (["今天", "天气", "很", "好"], "今天天气很好"),
+        (["これ", "は", "テスト", "です"], "これはテストです"),
+        (["สวัสดี", "ครับ"], "สวัสดีครับ"),
+        (["ສະບາຍ", "ດີ"], "ສະບາຍດີ"),
+        (["សួស្តី", "បង"], "សួស្តីបង"),
+        (["မင်္ဂလာ", "ပါ"], "မင်္ဂလာပါ"),
+        (["好", "，", "的"], "好，的"),
+        (["안녕", "하세요"], "안녕 하세요"),
+        (["用", "iPhone", "拍"], "用 iPhone 拍"),
+    ],
+)
+def test_no_space_is_put_between_words_of_a_script_written_without_them(
+    openrouter, ffmpeg, tmp_path, words, text
+):
+    timed = [(word, n * 0.1, n * 0.1 + 0.1) for n, word in enumerate(words)]
+    assert exported(openrouter, tmp_path, *timed) == f"[00:00:00] {text}\n"
+
+
+@pytest.mark.parametrize("end", ["。", "？", "！", "。」"])
+def test_a_full_width_mark_ends_a_sentence(openrouter, ffmpeg, tmp_path, end):
+    text = exported(openrouter, tmp_path, (f"好{end}", 0.0, 0.5), ("的", 0.6, 1.0))
+    assert text == f"[00:00:00] 好{end}\n[00:00:00] 的\n"
+
+
+def test_unspaced_words_stay_apart_in_an_answer_that_marks_words_with_spaces(
+    openrouter, ffmpeg, tmp_path
+):
+    # Made up too: were they pieces of one word, no line could end inside it.
+    text = exported(openrouter, tmp_path, (" Hi.", 0.0, 0.5), (" 今天", 1.0, 2.0), ("好", 4.0, 5.0))
+    assert text == "[00:00:00] Hi.\n[00:00:01] 今天\n[00:00:04] 好\n"
+
+
+def test_the_mp3_carries_no_tags_or_chapters(openrouter, ffmpeg, tmp_path):
+    pipeline.run(str(local(tmp_path)), tmp_path / "out", model=MAI)
+    (command,) = ffmpeg.commands
+    for option in ("-map_metadata", "-map_chapters"):
+        assert command[command.index(option) + 1] == "-1"
+
+
+def test_the_key_is_not_shown_when_openrouter_cannot_be_reached(
+    openrouter, ffmpeg, tmp_path, capsys
+):
+    openrouter.error = BadStatusLine(f"Bearer {KEY}")
+    assert "Can't reach OpenRouter" in assert_fails(tmp_path, capsys)
+
+
+@pytest.mark.parametrize("status", [200, 400])
+@pytest.mark.parametrize("quoted", [base64.b64encode(MP3).decode(), "SUQzBAAAAAAA" * 20])
+def test_an_error_that_quotes_the_request_shows_neither_the_audio_nor_much_else(
+    openrouter, ffmpeg, tmp_path, capsys, status, quoted
+):
+    openrouter.status = status
+    openrouter.answer = {"error": {"message": f"Invalid input: {quoted} " + "so it is. " * 500}}
+    err = assert_fails(tmp_path, capsys)
+    assert "Invalid input:" in err
+    assert quoted[:40] not in err
+    assert len(err) < 1000
+
+
+def test_a_null_error_is_not_an_error(openrouter, ffmpeg, tmp_path):
+    openrouter.answer = {**load("mai-transcribe-2.5.json"), "error": None}
+    assert pipeline.run(str(local(tmp_path)), tmp_path / "out", model=MAI).exists()
+
+
+def test_an_error_with_status_200_reports_the_cost_it_carries(openrouter, ffmpeg, tmp_path, capsys):
+    openrouter.answer = {"error": {"message": "gave up"}, "usage": {"cost": 0.1}}
+    assert "Cost: $0.1000" in assert_fails(tmp_path, capsys)
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"cost": None}, {"cost": float("nan")}])
+def test_an_answer_without_a_cost_says_it_is_unknown(openrouter, ffmpeg, tmp_path, capsys, usage):
+    openrouter.answer = {**load("mai-transcribe-2.5.json"), "usage": usage}
+    pipeline.run(str(local(tmp_path)), tmp_path / "out", model=MAI)
+    err = capsys.readouterr().err
+    assert "Cost: unknown" in err
+    assert "$" not in err
+
+
+def test_blank_words_with_an_empty_text_are_silence(openrouter, ffmpeg, tmp_path):
+    openrouter.answer = {"text": "", "words": [{"word": " ", "start": 0, "end": 1}]}
+    path = pipeline.run(str(local(tmp_path)), tmp_path / "out", model=MAI)
+    assert path.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("time", [float("nan"), float("inf")])
+def test_a_time_that_is_no_number_counts_as_no_word_times(
+    openrouter, ffmpeg, tmp_path, capsys, time
+):
+    openrouter.answer = {"text": "Hi.", "words": [{"word": "Hi.", "start": time, "end": 1}]}
+    assert "word times" in assert_fails(tmp_path, capsys)

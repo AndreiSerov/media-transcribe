@@ -12,3 +12,4 @@
 - [ ] After a failure downloaded Media is kept, nothing is stored in the Library, and a rerun sends every Chunk again.
 - [ ] The cost of the Chunks already paid for is printed after a failure too.
 - [ ] The client's timeout is longer than the documented 60 seconds of the provider.
+- [ ] A request has an overall limit, so a trickling server can't hold a Run forever. The client's timeout today is per socket operation, not per request.

@@ -28,8 +28,8 @@ RERESOLVE_AFTER_SECONDS = 600.0
 Progress = Callable[[str, float | None], None]
 
 MODEL_FORMS = (
-    f"{', '.join(transcribe.MODELS)}, openrouter or openrouter/<author>/<model> "
-    "(such as openrouter/microsoft/mai-transcribe-2.5 or a name ending in :free)"
+    f"{', '.join(transcribe.MODELS)}, {cloud.PREFIX} or {cloud.PREFIX}/<author>/<model> "
+    f"(such as {cloud.PREFIX}/{cloud.DEFAULT_MODEL} or a name ending in :free)"
 )
 
 
@@ -214,15 +214,15 @@ def _run_cloud(
     try:
         result = cloud.run(audio, model=model, language=language, progress=progress)
     except cloud.CloudError as error:
-        if error.cost:
+        if error.paid:
             _say_cost(error.cost)
         raise
     _say_cost(result.cost)
     return result.transcript
 
 
-def _say_cost(cost: float) -> None:
-    print(f"Cost: ${cost:.4f}", file=sys.stderr)
+def _say_cost(cost: float | None) -> None:
+    print("Cost: unknown" if cost is None else f"Cost: ${cost:.4f}", file=sys.stderr)
 
 
 class Outcome(Enum):

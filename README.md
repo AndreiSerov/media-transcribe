@@ -53,7 +53,7 @@ uv run media-transcribe ~/Downloads/call.m4a -m openrouter/x-ai/grok-stt-2.0
 
 `-m openrouter/<author>/<model>` sends the audio to that speech-to-text model on OpenRouter; the last part may carry a suffix such as `:free`. `-m openrouter` alone means `openrouter/microsoft/mai-transcribe-2.5`. The default stays local, and nothing is uploaded unless you name a Cloud model.
 
-- **What leaves the machine:** the audio of the whole recording, as mono MP3, with the language code if you give `-l`. It goes to OpenRouter and to a provider that may keep it. Don't use a Cloud model for audio you can't share, such as private conversations or paid content you may not pass on.
+- **What leaves the machine:** the audio of the whole recording, as mono MP3 without the file's tags and chapters, with the language code if you give `-l`. It goes to OpenRouter and to a provider that may keep it. Don't use a Cloud model for audio you can't share, such as private conversations or paid content you may not pass on.
 - **Key:** read only from the `OPENROUTER_API_KEY` environment variable. The program doesn't load `.env`; `uv run --env-file .env media-transcribe ...` does. A stored Transcript is returned without a key or a request.
 - **Cost:** OpenRouter charges your credit, about $0.10 per hour of audio for the default model (other models differ). Each Run prints what it cost on stderr.
 - **Models:** the model must return word times. One that doesn't, such as `mistralai/voxtral-mini-transcribe-3-1`, gives an error after the request has been paid for.

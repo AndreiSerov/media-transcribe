@@ -5,6 +5,7 @@ The only module that talks to OpenRouter. The key and the request body never go 
 
 import base64
 import json
+import math
 import os
 import re
 import tempfile
@@ -15,7 +16,7 @@ from pathlib import Path
 from subprocess import run as run_ffmpeg  # tests replace this name
 from typing import NamedTuple
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen  # tests replace `urlopen`
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from media_transcribe.errors import UserError
 from media_transcribe.transcript import Segment, Transcript
@@ -28,15 +29,44 @@ DEFAULT_MODEL = "microsoft/mai-transcribe-2.5"
 TIMEOUT_SECONDS = 180
 PAUSE_SECONDS = 1.0
 SEGMENT_SECONDS = 15.0
+# The most of OpenRouter's own message that an error shows.
+MESSAGE_LENGTH = 500
 _NAME = re.compile(rf"{PREFIX}(/[^/\s:]+/[^/\s:]+(:[^/\s:]+)?)?")
-_SENTENCE_END = (".", "?", "!", "…")
-_CLOSING = "\"')]}»”’"
+_SENTENCE_END = (".", "?", "!", "…", "。", "？", "！")
+_CLOSING = "\"')]}»”’」』）】》"
+# A long run of base64 is the audio, or a piece of it, quoted back.
+_BASE64 = re.compile(r"[A-Za-z0-9+/=]{64,}")
+# Scripts written without spaces between words, and their full-width punctuation.
+_UNSPACED = re.compile(
+    "["
+    "\u0e00-\u0eff"  # Thai, Lao
+    "\u1000-\u109f\ua9e0-\ua9ff\uaa60-\uaa7f"  # Burmese
+    "\u1780-\u17ff\u19e0-\u19ff"  # Khmer
+    "\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f\U0001aff0-\U0001b16f"  # Hiragana, Katakana
+    "\u2e80-\u2fdf\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"  # Han
+    "\u3000-\u303f\uff01-\uff65"  # full-width punctuation and forms
+    "]"
+)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """A redirect would take the key to wherever it points, so a 3xx is an HTTP error."""
+
+    def redirect_request(self, *args: object) -> None:
+        return None
+
+
+urlopen = build_opener(_NoRedirect).open  # tests replace this name
 
 
 class CloudError(UserError):
-    """A Cloud model gave no Transcript. `cost` is what the Run had paid by then."""
+    """A Cloud model gave no Transcript.
 
-    cost = 0.0
+    `paid` says the Run had paid by then, and `cost` how much; None when no answer said.
+    """
+
+    paid = False
+    cost: float | None = None
 
 
 class Word(NamedTuple):
@@ -48,7 +78,7 @@ class Word(NamedTuple):
 @dataclass(frozen=True)
 class Result:
     transcript: Transcript
-    cost: float  # in US dollars
+    cost: float | None  # in US dollars; None when the answer did not say
 
 
 def is_cloud_name(model: str) -> bool:
@@ -94,7 +124,7 @@ def run(
     try:
         words = _words(said, model)
     except CloudError as error:
-        error.cost = cost
+        error.paid, error.cost = True, cost
         raise
     detected = language or str(said.get("language") or "unknown").lower()
     if progress is not None:
@@ -117,16 +147,28 @@ def segments(words: Sequence[Word]) -> tuple[Segment, ...]:
             built.append([word])
         else:
             line.append(word)
-    return tuple(
-        Segment(line[0].start, line[-1].end, " ".join(w.text.strip() for w in line))
-        for line in built
-    )
+    return tuple(Segment(line[0].start, line[-1].end, _text(line)) for line in built)
+
+
+def _text(words: Sequence[Word]) -> str:
+    text = ""
+    for word in words:
+        piece = word.text.strip()
+        text += piece if not text or _unspaced(text, piece) else f" {piece}"
+    return text
+
+
+def _unspaced(before: str, after: str) -> bool:
+    """Whether the characters that meet are both written without spaces."""
+    return bool(_UNSPACED.match(before[-1]) and _UNSPACED.match(after[0]))
 
 
 def _to_mp3(audio: Path, target: Path) -> None:
     """Mono MP3 at 16 kHz and 64 kbit/s, which is all speech needs and keeps requests small."""
     command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio)]
-    command += ["-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", str(target)]
+    # No tags or chapters: they can hold names and places, which the request needn't carry.
+    command += ["-vn", "-map_metadata", "-1", "-map_chapters", "-1"]
+    command += ["-ac", "1", "-ar", "16000", "-b:a", "64k", str(target)]
     done = run_ffmpeg(command, check=False, capture_output=True)
     if done.returncode != 0:
         lines = done.stderr.decode(errors="replace").strip().splitlines()
@@ -136,9 +178,10 @@ def _to_mp3(audio: Path, target: Path) -> None:
 
 def _request(chunk: Path, model: str, language: str | None, key: str) -> dict:
     """Send one request to OpenRouter and return its answer. The only place that sends."""
+    audio = base64.b64encode(chunk.read_bytes()).decode()
     payload = {
         "model": model.removeprefix(f"{PREFIX}/"),
-        "input_audio": {"data": base64.b64encode(chunk.read_bytes()).decode(), "format": "mp3"},
+        "input_audio": {"data": audio, "format": "mp3"},
         "response_format": "verbose_json",
         "timestamp_granularities": ["word", "segment"],
     }
@@ -156,44 +199,75 @@ def _request(chunk: Path, model: str, language: str | None, key: str) -> dict:
                 answer = json.loads(response.read())
         except HTTPError as error:
             with error:
-                said = _message(error.read(), key)
+                said = _message(error.read(), key, audio)
             raise CloudError(f"OpenRouter answered {error.code}{said}") from None
     except (OSError, HTTPException) as error:
         reason = getattr(error, "reason", None) or str(error) or type(error).__name__
-        raise CloudError(f"Can't reach OpenRouter: {reason}") from None
+        raise CloudError(f"Can't reach OpenRouter: {_clean(str(reason), key, audio)}") from None
     except ValueError:
         raise CloudError("OpenRouter sent an answer that isn't JSON.") from None
-    if not isinstance(answer, dict) or "error" in answer:
-        raise CloudError(f"OpenRouter sent an error{_message(json.dumps(answer).encode(), key)}")
+    if not isinstance(answer, dict):
+        raise CloudError("OpenRouter sent an answer that isn't a JSON object.")
+    if answer.get("error") is not None:
+        failure = CloudError(
+            f"OpenRouter sent an error{_message(json.dumps(answer).encode(), key, audio)}"
+        )
+        failure.cost = _cost(answer)
+        failure.paid = failure.cost is not None
+        raise failure
     return answer
 
 
-def _message(body: bytes, key: str) -> str:
+def _message(body: bytes, key: str, audio: str) -> str:
     """`: <error.message>` of an error body, and nothing else of it (it may name the account)."""
     try:
         message = json.loads(body)["error"]["message"]
     except (ValueError, LookupError, TypeError):
         return ""
-    return f": {str(message).replace(key, '***')}"
+    return f": {_clean(str(message), key, audio)}"
 
 
-def _cost(answer: dict) -> float:
+def _clean(text: str, key: str, audio: str) -> str:
+    """Text from outside, fit to show: without the key or the audio, and not endless."""
+    text = _BASE64.sub("...", text.replace(key, "***").replace(audio, "..."))
+    return text if len(text) <= MESSAGE_LENGTH else f"{text[:MESSAGE_LENGTH]}..."
+
+
+def _cost(answer: dict) -> float | None:
     usage = answer.get("usage")
     cost = usage.get("cost") if isinstance(usage, dict) else None
-    return float(cost) if isinstance(cost, int | float) else 0.0
+    return float(cost) if isinstance(cost, int | float) and math.isfinite(cost) else None
 
 
 def _words(answer: dict, model: str) -> list[Word]:
-    """The words of an answer. Silence has none; text without word times is an error."""
+    """The words of an answer. Silence has none; text without word times is an error.
+
+    Whisper starts a new word with a space and may return one word in pieces (" Кто", "-то"),
+    so in an answer that marks words that way, a piece without the space joins the one before.
+    """
+    words: list[Word] = []
     try:
-        words = [
-            Word(float(w["start"]), float(w["end"]), w["word"].strip())
-            for w in answer.get("words") or []
-        ]
+        raw = [(w["word"], w) for w in answer.get("words") or []]
+        marked = any(text.startswith(" ") for text, _ in raw)
+        boundary = False
+        for text, times in raw:
+            piece = text.strip()
+            boundary = boundary or text.startswith(" ")
+            if not piece:
+                continue
+            word = Word(float(times["start"]), float(times["end"]), piece)
+            if not (math.isfinite(word.start) and math.isfinite(word.end)):
+                raise ValueError("a time that is no number")
+            # Unspaced scripts read the same either way, and stay apart so a line can end.
+            if marked and words and not boundary and not _unspaced(words[-1].text, piece):
+                last = words.pop()
+                word = Word(last.start, max(last.end, word.end), last.text + piece)
+            words.append(word)
+            boundary = False
+        complete = bool(words) or not str(answer.get("text") or "").strip()
     except (LookupError, TypeError, ValueError, AttributeError):
-        words = []
-    words = [w for w in words if w.text]
-    if not words and (answer.get("words") or str(answer.get("text") or "").strip()):
+        complete = False
+    if not complete:
         raise CloudError(
             f"{model} returned no word times, which a Transcript needs; pick another model."
         )

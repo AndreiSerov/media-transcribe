@@ -17,3 +17,7 @@
 - [ ] stderr shows the cost of the Run; stdout holds only the Export path.
 - [ ] Only the cloud module may import the HTTP client, checked by an import-linter contract.
 - [ ] README covers `-m openrouter/...`, the key, the cost and that the audio goes to OpenRouter and a provider that may keep it. The claim that audio never leaves the machine now names local models only.
+
+## Comments
+
+- 2026-12-27: the fixtures `mai-transcribe-2.5.json` and `grok-stt-2.0.json` were recorded by hand before the build, not by `scripts/record-openrouter-fixture`, which has run only against the fakes. They were not recorded again.
