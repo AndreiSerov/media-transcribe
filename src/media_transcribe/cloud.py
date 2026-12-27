@@ -507,12 +507,8 @@ def _to_mp3(audio: Path, target: Path) -> None:
     command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio)]
     # No tags or chapters: they can hold names and places, which the request needn't carry.
     command += ["-vn", "-map_metadata", "-1", "-map_chapters", "-1"]
-    # Else ffmpeg drops the silence before a track that starts late, or in a gap inside it.
-    # But where timestamps jump back it trims the overlap, speech and all, so asetpts first
-    # moves such a frame to the end of the one before: ld(0) holds that end, in samples,
-    # which is the unit of PTS here (the time base of decoded audio is 1/sample rate).
-    after_the_last = "asetpts='st(1,max(PTS,ld(0)));st(0,ld(1)+NB_SAMPLES);ld(1)'"
-    command += ["-af", f"{after_the_last},aresample=async=1:first_pts=0"]
+    # No filter to keep silence before a late track or in a gap: aresample can, but it cuts
+    # speech where timestamps jump back and adds false silence where the format changes.
     command += ["-ac", "1", "-ar", "16000", "-b:a", "64k"]
     command += ["-reservoir", "0", "-write_xing", "0", "-id3v2_version", "0", str(target)]
     done = run_ffmpeg(command, check=False, capture_output=True)
