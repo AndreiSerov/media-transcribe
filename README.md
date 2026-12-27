@@ -1,6 +1,13 @@
 # media-transcribe
 
-Transcribes a Boosty post, YouTube video, podcast episode or local file. Downloads go through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which covers many more sites. Transcription runs locally with `mlx-whisper`, so it needs Apple Silicon and `ffmpeg`.
+Transcribes a Boosty post, YouTube video, podcast episode or local file. Downloads go through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which covers many more sites. Transcription runs locally with `mlx-whisper`.
+
+## Requirements
+
+- `ffmpeg`: `brew install ffmpeg` on macOS, `sudo apt install ffmpeg` on Debian or Ubuntu.
+- A Mac with Apple Silicon for the local models. `mlx-whisper` needs Metal and is installed only there.
+
+On Linux and other machines the package installs without `mlx-whisper`. A stored Transcript is still returned there, and `export`, `list` and `import` work. A Run that would need a local model stops before the download and says to pass `-m openrouter`. That option, transcription in the cloud, is not built yet (see [ADR 0003](docs/adr/0003-openrouter-for-hosted-transcription.md)), so for now new audio is transcribed only on Apple Silicon.
 
 ## Usage
 

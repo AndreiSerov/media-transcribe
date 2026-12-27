@@ -1,5 +1,6 @@
 import json
 import shutil
+import sys
 
 import pytest
 from support import RESULT, fake_whisper, load
@@ -59,15 +60,25 @@ def test_the_json_is_written_only_on_request(has_ffmpeg, tmp_path, monkeypatch):
     assert saved["segments"] == RESULT["segments"]
 
 
-def test_run_without_ffmpeg_raises_before_fetching(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("system", "said", "not_said"),
+    [
+        ("darwin", "brew install ffmpeg", "apt"),
+        ("linux", "install the ffmpeg package", "brew"),
+    ],
+)
+def test_run_without_ffmpeg_raises_before_fetching(tmp_path, monkeypatch, system, said, not_said):
     monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(sys, "platform", system)
 
     def resolve(*args):
         raise AssertionError("resolve must not run")
 
     monkeypatch.setattr(sources, "resolve", resolve)
-    with pytest.raises(UserError, match="brew install ffmpeg"):
+    with pytest.raises(UserError) as caught:
         pipeline.run("x.mp3", tmp_path)
+    assert said in str(caught.value)
+    assert not_said not in str(caught.value)
 
 
 def test_pipeline_passes_every_option_through(has_ffmpeg, tmp_path, monkeypatch, ytdlp):
@@ -408,7 +419,6 @@ def test_progress_callback_gets_download_fractions_then_one_transcribe_stage(
         {"status": "downloading", "downloaded_bytes": 100},
         {"status": "finished", "downloaded_bytes": 200, "total_bytes": 200},
     ]
-    import sys
     import types
 
     import tqdm as real_tqdm
@@ -447,3 +457,38 @@ def test_progress_callback_skips_download_for_a_local_file_and_everything_when_r
     events.clear()
     pipeline.run(str(audio), tmp_path, progress=lambda *event: events.append(event))
     assert events == []
+
+
+@pytest.mark.parametrize("model", ["turbo", "large-v3", "tiny"])
+def test_a_local_model_off_apple_silicon_fails_before_the_download(
+    has_ffmpeg, tmp_path, monkeypatch, ytdlp, model
+):
+    monkeypatch.setattr(transcribe, "on_apple_silicon", lambda: False)
+    ytdlp.result = load("youtube-video.json")
+    counting = counting_whisper(monkeypatch)
+    with pytest.raises(UserError, match="-m openrouter"):
+        pipeline.run(WATCH, tmp_path, model=model)
+    assert ytdlp.processed == []  # nothing was downloaded
+    assert counting == []
+
+
+def test_a_stored_local_transcript_is_returned_off_apple_silicon(has_ffmpeg, tmp_path, monkeypatch):
+    audio = local(tmp_path)
+    counting_whisper(monkeypatch)
+    first = pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    monkeypatch.setattr(transcribe, "on_apple_silicon", lambda: False)
+    first.unlink()
+    assert pipeline.run(str(audio), tmp_path / "out", model="tiny") == first
+    assert first.read_text(encoding="utf-8") == "[01:02:05] Привет.\n"
+
+
+def test_force_off_apple_silicon_fails_and_keeps_the_stored_transcript(
+    has_ffmpeg, tmp_path, monkeypatch
+):
+    audio = local(tmp_path)
+    counting_whisper(monkeypatch)
+    pipeline.run(str(audio), tmp_path / "out", model="tiny")
+    monkeypatch.setattr(transcribe, "on_apple_silicon", lambda: False)
+    with pytest.raises(UserError, match="-m openrouter"):
+        pipeline.run(str(audio), tmp_path / "out", model="tiny", force=True)
+    assert len(library.open_library().list()) == 1

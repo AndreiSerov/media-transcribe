@@ -7,7 +7,12 @@ on:
 
 jobs:
   check:
-    runs-on: macos-latest
+    strategy:
+      # Each system takes its own path through the platform markers, so see both results.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

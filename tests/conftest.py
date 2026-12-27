@@ -6,7 +6,17 @@ from typing import ClassVar
 
 import pytest
 
-from media_transcribe import sources
+from media_transcribe import sources, transcribe
+
+
+@pytest.fixture(autouse=True)
+def apple_silicon(monkeypatch):
+    """Play a Mac with Apple Silicon, so the faked Whisper runs on any machine.
+
+    A test of another machine replaces `on_apple_silicon` again. Child processes get the same
+    from the `sitecustomize.py` next to their fake `mlx_whisper`.
+    """
+    monkeypatch.setattr(transcribe, "on_apple_silicon", lambda: True)
 
 
 @pytest.fixture

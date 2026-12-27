@@ -42,7 +42,12 @@ def run(
 ) -> Path:
     """Get the Transcript of source, from the Library or from Whisper, and return its Export."""
     if shutil.which("ffmpeg") is None:
-        raise UserError("ffmpeg is required: brew install ffmpeg")
+        how = (
+            "brew install ffmpeg"
+            if sys.platform == "darwin"
+            else "install the ffmpeg package (on Debian or Ubuntu: sudo apt install ffmpeg)"
+        )
+        raise UserError(f"ffmpeg is required: {how}")
     language = language.lower() if language else None
     resolved = sources.resolve(source, browser, item)
     resolved_at = time.time()
@@ -52,6 +57,7 @@ def run(
         if stored is not None:
             _say_reused(stored, model)
         else:
+            transcribe.require_local_model(model)
             with lib.run_lock(lambda: print("waiting for another Run", file=sys.stderr)):
                 if time.time() - resolved_at > RERESOLVE_AFTER_SECONDS:
                     resolved = _resolve_again(resolved, source, browser, item)

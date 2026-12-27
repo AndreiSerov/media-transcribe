@@ -1,6 +1,7 @@
 """Run Whisper locally and return the Transcript as a value."""
 
 import contextlib
+import platform
 import sys
 import types
 from collections.abc import Callable, Iterator
@@ -19,6 +20,20 @@ MODELS = {
 
 class TranscribeError(UserError):
     """Whisper could not run in this process."""
+
+
+def on_apple_silicon() -> bool:
+    """The only machine with the local models. Tests replace this to play either machine."""
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def require_local_model(model: str) -> None:
+    """Fail where this machine can't run the local model, before anything is downloaded."""
+    if not on_apple_silicon():
+        raise TranscribeError(
+            f"The local model {model} needs a Mac with Apple Silicon. "
+            "Pass -m openrouter to transcribe in the cloud, which uploads the audio."
+        )
 
 
 def run(
@@ -94,16 +109,17 @@ def _quiet_bars(progress: Callable[[float], None] | None) -> Iterator[None]:
     The swap changes a module attribute, so it isn't thread-safe. That is fine: a Run is
     serialised by the Run lock and the MCP server runs each Run in its own child process.
     """
-    from huggingface_hub.utils import (
-        are_progress_bars_disabled,
-        disable_progress_bars,
-        enable_progress_bars,
-    )
+    try:
+        from huggingface_hub import utils as hf
+    except ImportError:
+        # Installed only on Apple Silicon, and without it there is no bar of its to hide.
+        hf = None
 
     module = sys.modules.get("mlx_whisper.transcribe")
     original = getattr(module, "tqdm", None)
-    hf_were_off = are_progress_bars_disabled()
-    disable_progress_bars()
+    hf_were_off = hf is None or hf.are_progress_bars_disabled()
+    if hf is not None:
+        hf.disable_progress_bars()
     if module is not None:
         module.tqdm = types.SimpleNamespace(tqdm=_forwarding_tqdm(progress))
     try:
@@ -112,4 +128,4 @@ def _quiet_bars(progress: Callable[[float], None] | None) -> Iterator[None]:
         if module is not None:
             module.tqdm = original
         if not hf_were_off:
-            enable_progress_bars()
+            hf.enable_progress_bars()

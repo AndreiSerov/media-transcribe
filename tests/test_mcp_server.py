@@ -36,7 +36,26 @@ def alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    # A killed orphan stays a zombie until init reaps it, and kill(0) still finds it. Linux
+    # tells which it is; macOS has no /proc and reaps at once.
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        # Reaped between the two looks on Linux, where every live process has an entry.
+        return not Path("/proc").is_dir()
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def test_a_killed_process_that_nobody_has_reaped_yet_is_not_alive():
+    process = subprocess.Popen(["sleep", "30"])
+    try:
+        assert alive(process.pid)
+        process.kill()
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)  # dead, not reaped
+        assert not alive(process.pid)
+    finally:
+        process.kill()
+        process.wait()
 
 
 def wait_until(condition, seconds=10):

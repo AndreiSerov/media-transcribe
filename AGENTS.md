@@ -28,11 +28,11 @@ Tests fake `yt-dlp` and Whisper, so a change to downloading or transcription als
 
 ## Running on a Linux VPS
 
-Development and every real run so far happened on an Apple Silicon Mac. Treat Linux as untested, and confirm these on the VPS before relying on it:
+`mlx-whisper` and its Metal GPU exist only on a Mac with Apple Silicon, so local models don't run on Linux. A Run that needs one stops before the download and says to pass `-m openrouter`, which is not built yet (ADR 0003). The real run in "Done means" therefore needs a Mac for now.
 
-1. **Install:** `uv sync --frozen`. `mlx` publishes Linux wheels only for glibc 2.35 or newer, so check `ldd --version` first.
-2. **System tools:** `ffmpeg` and Node.js. `yt-dlp` uses Node for YouTube.
-3. **Transcription:** run the short clip above. `mlx` has no Metal on Linux, so measure the speed as well. If it fails or is too slow, report the result and propose `faster-whisper` behind `transcribe.run`.
+1. **Install:** `uv sync --frozen`. The platform markers in `pyproject.toml` leave out `mlx-whisper` and `huggingface-hub`.
+2. **System tools:** `ffmpeg` (`sudo apt install ffmpeg`) and Node.js. `yt-dlp` uses Node for YouTube.
+3. **Check:** `scripts/check` needs neither `ffmpeg` nor Metal. CI runs it on Linux and macOS.
 4. **YouTube:** datacenter IPs are often challenged for sign-in. Report that error as it stands.
 
 ## Paid content

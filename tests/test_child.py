@@ -40,11 +40,14 @@ def start_child(env, **options):
 
 
 def finish(child):
-    """Read stdout to its end with stdin still open, as the server does, then close stdin."""
+    """Read the output and wait for the exit with stdin still open, as the server does.
+
+    Closing stdin sooner races the child's own exit: its watcher would end it with code 1.
+    """
     stdout = child.stdout.read()
-    child.stdin.close()
-    child.wait(timeout=60)
     stderr = child.stderr.read()
+    child.wait(timeout=60)
+    child.stdin.close()
     return stdout, stderr
 
 
@@ -74,6 +77,16 @@ def test_a_user_error_is_the_result_line_with_its_message(child_env, tmp_path):
     ]
 
 
+def test_a_child_off_apple_silicon_says_to_pass_openrouter(child_env, tmp_path):
+    child_env["FAKE_OTHER_MACHINE"] = "1"
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
+    stdout, _ = finish(child)
+    (line,) = json_lines(stdout)
+    assert line["ok"] is False and "-m openrouter" in line["error"]
+
+
 def test_the_child_exits_when_its_stdin_reaches_eof(child_env, tmp_path):
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
@@ -92,7 +105,7 @@ def test_an_unexpected_error_exits_1_with_its_traceback(child_env, tmp_path):
     (fake / "__init__.py").write_text(
         "def transcribe(path, **o):\n    raise RuntimeError('mlx crashed')\n"
     )
-    child_env["PYTHONPATH"] = str(fake.parent)
+    child_env["PYTHONPATH"] = f"{fake.parent}{os.pathsep}{FAKE_WHISPER}"
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
@@ -112,7 +125,7 @@ def test_output_on_fd_1_without_a_newline_does_not_swallow_the_result_line(child
         "    os.write(1, b'frame= 10')\n"
         "    return {'language': 'ru', 'segments': []}\n"
     )
-    child_env["PYTHONPATH"] = str(fake.parent)
+    child_env["PYTHONPATH"] = f"{fake.parent}{os.pathsep}{FAKE_WHISPER}"
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     child = start_child(child_env, source=str(audio), out=str(tmp_path / "out"), model="tiny")
