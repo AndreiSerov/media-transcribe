@@ -61,6 +61,8 @@ def run(
         )
         raise UserError(f"ffmpeg is required: {how}")
     language = language.lower() if language else None
+    if language and cloud.is_cloud_name(model):
+        language = cloud.canonical_language(language)
     resolved = sources.resolve(source, browser, item)
     resolved_at = time.time()
     lib = library.open_library()
@@ -110,20 +112,19 @@ def export_stored(
         key, slug = resolved.key, resolved.slug
     lib = library.open_library()
     try:
-        if model == cloud.PREFIX:
-            stored = _find(lib, key, model, None)
-        else:
-            stored = lib.find_model(key, model)
+        stored = lib.find_model(key, None) if model is None else _find(lib, key, model, None)
         # One Export per Source: name it as a Run does, after the newest title stored.
         newest = lib.find_model(key, None)
     finally:
         lib.close()
     if stored is None:
-        which = f" from the model {model}" if model else ""
-        if model == cloud.PREFIX:
-            which = " from a Cloud model"
+        which, option = "", ""
+        if model:
+            named = {cloud.PREFIX: "a Cloud model"}.get(model, f"the model {model}")
+            which, option = f" from {named}", f" -m {model}"
         raise UserError(
-            f"No Transcript{which} is stored for {key}. Run `media-transcribe <Source>` first."
+            f"No Transcript{which} is stored for {key}. "
+            f"Run `media-transcribe <Source>{option}` first."
         )
     slug = slug or sources.slug_of_key(key, newest.title)
     return _write_export(stored, out, slug, with_json)

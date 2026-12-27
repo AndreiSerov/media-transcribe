@@ -55,7 +55,8 @@ uv run media-transcribe ~/Downloads/call.m4a -m openrouter/x-ai/grok-stt-2.0
 
 `-m openrouter` alone picks the model for you:
 
-- **Choice:** `openrouter/microsoft/mai-transcribe-2.5`. With `-l` naming a language that model doesn't list and ElevenLabs' Scribe does, such as `ka` (Georgian), it takes `openrouter/elevenlabs/scribe-v3`. The two-letter and three-letter codes both work, and the table is in `cloud.py`. Scribe is untested here, so its word times aren't confirmed.
+- **Choice:** `openrouter/microsoft/mai-transcribe-2.5`. With `-l` naming a language that model doesn't list and ElevenLabs' Scribe does, such as `ka` (Georgian), it takes `openrouter/elevenlabs/scribe-v3`. Norwegian stays on MAI. The table is in `cloud.py`. Scribe returned word times in a real Run, but is untested on speech in the table's languages.
+- **Language codes:** a Cloud Run takes the two-letter and three-letter codes of a language as one, and keeps the two-letter one where there is one, also for the language a model detects: `ka`, `kat` and `KA` are the same. `nor`, `nb` and `nn` count as `no`. A local Run keeps the code as you give it.
 - **Reuse:** the newest stored Transcript from any Cloud model is returned, and with `-l` the newest in that language. stderr names its model. A local Transcript is never returned, and `--force` transcribes again with the model chosen as above.
 
 A full name reuses only that model's Transcript.
