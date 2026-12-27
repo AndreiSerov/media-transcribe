@@ -2,7 +2,7 @@
 
 **What to build:** Confirm with real requests what the tests can't. It needs `ffmpeg` (`sudo apt install ffmpeg`) and the key, and costs a few cents. Use public recordings only.
 
-**Blocked by:** 03, 04, 05, 06, 07
+**Blocked by:** 03, 04, 05, 06, 07, 09
 
 **Status:** ready-for-human
 
@@ -13,3 +13,4 @@
 - [ ] On the server, a Run without `-m` gives the message that names `-m openrouter`.
 - [ ] On the Mac, a local Run still works, and a Cloud Run finishes while it is going.
 - [ ] An agent transcribes a clip through the MCP tool with `openrouter`.
+- [ ] A short public Chinese or Japanese clip through MAI and Whisper has no spaces inside sentences.

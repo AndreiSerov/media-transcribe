@@ -68,7 +68,7 @@ I add `-m openrouter` to a Run, and its audio is transcribed by a Cloud model th
 
 **Joining.** A pure function over `difflib.SequenceMatcher`. Times of the later Chunk are shifted by its start. In the overlap, equal words (ignoring case, punctuation and `ё`/`е`) whose times differ by at most 0.7 s are candidates; runs of two or more are preferred, then the one nearest the middle, and the Seam goes there. With no candidate the Seam is the middle by time.
 
-**Segments.** Built from words, by pauses and sentence ends with an upper length, because MAI and Grok often return five minutes as one segment.
+**Segments.** Built from words, by pauses and sentence ends with an upper length, because MAI and Grok often return five minutes as one segment. Pieces of a word that a model returns separately (Whisper does) are put together first. Words that meet in a script written without spaces (Han, Kana, Thai, Lao, Khmer, Burmese) are joined without one, and 。？！ end a sentence too.
 
 **Language.** `-l` goes with every Chunk and is stored. Without it each Chunk detects its own, and the Transcript records the one that covers the most time.
 
@@ -135,7 +135,7 @@ Four models on four 5-minute cuts of public talks and an interview, scored again
 - MAI took 16.5 minutes in one request in 6.7 s. Longer requests are untried. The documented provider timeout is 60 s.
 - The joiner was simulated on the saved answers: 71 seam positions in one Russian talk, the full recording against a 5-minute cut of it. MAI with MAI and MAI with Grok matched 71 of 71 with no doubled word or gap. Against Whisper 6 of 71 found no match, all where Whisper had dropped speech. Seams at a real chunk edge, other languages and overlapping speakers are untried.
 - Voxtral answers 400 to `timestamp_granularities: ["word"]`, although the catalogue lists it.
-- With about $2.5 of credit, concurrent requests got 402 `in_flight_budget_exhausted`; the same requests succeeded one at a time.
+- With little credit left, concurrent requests got 402 `in_flight_budget_exhausted`; the same requests succeeded one at a time.
 - Requests were JSON with base64 `input_audio`. The multipart form is limited to 25 MB.
 - Guide: https://openrouter.ai/docs/guides/overview/multimodal/stt.md
 
@@ -146,4 +146,4 @@ Four models on four 5-minute cuts of public talks and an interview, scored again
 
 ### Linux server on 2026-12-27
 
-`uv` and Node are installed; `ffmpeg` is missing. YouTube metadata and audio downloaded without a sign-in. The key is in the gitignored `.env`, which the program doesn't load: `uv run --env-file /home/bb/projects/media-transcribe/.env media-transcribe ...`. Don't print or read the file. `uv sync` and `scripts/check` have not been run here.
+`uv` and Node are installed; `ffmpeg` is missing. YouTube audio downloaded without a sign-in in the morning; later the same day it answered "Sign in to confirm you're not a bot". The key is in the gitignored `.env`, which the program doesn't load: `uv run --env-file /home/bb/projects/media-transcribe/.env media-transcribe ...`. Don't print or read the file. `uv sync` and `scripts/check` have not been run here.
