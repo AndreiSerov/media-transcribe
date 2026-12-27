@@ -76,3 +76,10 @@ def test_an_import_contract_keeps_the_http_client_in_the_cloud_module():
     }
     assert set(contract["source_modules"]) == modules
     assert set(contract["forbidden_modules"]) == {"urllib", "http"}
+
+
+def test_the_readme_names_both_run_locks_and_both_media_folders():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for name in ("library.db.lock", "library.db.cloud.lock", "library-media/"):
+        assert f"`{name}`" in readme
+    assert "`library-cloud-media/`" in readme

@@ -123,16 +123,21 @@ def test_a_second_connection_waits_for_a_write_instead_of_failing(library_db):
 
 HOLDER = (
     "import time; from media_transcribe import library\n"
-    "with library.open_library().run_lock(lambda: None):\n"
+    "import sys\n"
+    "with library.open_library().run_lock(lambda: None, cloud=sys.argv[1] == 'cloud'):\n"
     "    print('held', flush=True); time.sleep(60)\n"
 )
 
 
-def start_holder():
+def start_holder(cloud=False):
     import subprocess
     import sys
 
-    holder = subprocess.Popen([sys.executable, "-c", HOLDER], stdout=subprocess.PIPE, text=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, "cloud" if cloud else "local"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
     assert holder.stdout.readline().strip() == "held"
     return holder
 
@@ -143,11 +148,12 @@ def stop(holder):
     holder.stdout.close()
 
 
-def test_the_run_lock_is_free_after_its_holder_is_killed(library_db):
-    holder = start_holder()
+@pytest.mark.parametrize("cloud", [False, True])
+def test_the_run_lock_is_free_after_its_holder_is_killed(library_db, cloud):
+    holder = start_holder(cloud)
     stop(holder)
     waits = []
-    with library.open_library().run_lock(lambda: waits.append(1)):
+    with library.open_library().run_lock(lambda: waits.append(1), cloud=cloud):
         pass
     assert waits == []  # the dead holder's lock was free, so nothing was waited for
 
@@ -187,4 +193,14 @@ def test_the_run_lock_file_sits_next_to_the_database_and_stays(library_db):
         pass
     assert [p.name for p in library_db.parent.iterdir() if "lock" in p.name] == [
         f"{library_db.name}.lock"
+    ]
+
+
+def test_the_cloud_lock_is_a_second_file_next_to_the_database_and_stays(library_db):
+    lib = library.open_library()
+    with lib.run_lock(lambda: None), lib.run_lock(lambda: None, cloud=True):
+        pass
+    assert sorted(p.name for p in library_db.parent.iterdir() if "lock" in p.name) == [
+        f"{library_db.name}.cloud.lock",
+        f"{library_db.name}.lock",
     ]

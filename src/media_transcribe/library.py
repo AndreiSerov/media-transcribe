@@ -53,14 +53,18 @@ class Library:
             raise UserError(f"Can't open the Library at {path} ({ENV_VAR}): {error}") from error
 
     @contextmanager
-    def run_lock(self, on_wait: Callable[[], None]) -> Iterator[None]:
-        """Hold the machine-wide Run lock; wait for it.
+    def run_lock(self, on_wait: Callable[[], None], *, cloud: bool = False) -> Iterator[None]:
+        """Hold a machine-wide Run lock; wait for it.
+
+        Cloud Runs take their own, so they queue among themselves and not behind Whisper.
 
         `flock` on a file next to the database: the OS frees it when the process dies.
         The file is never deleted and its content is unused. `on_wait` is called once,
         only when another process holds the lock.
         """
-        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        # The Whisper lock keeps its name, so an older version running alongside still queues.
+        suffix = "cloud.lock" if cloud else "lock"
+        lock_path = self.path.with_name(f"{self.path.name}.{suffix}")
         try:
             handle = lock_path.open("a")
         except OSError as error:

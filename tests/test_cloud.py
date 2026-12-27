@@ -9,7 +9,7 @@ import pytest
 from conftest import KEY, MP3
 from support import RESULT, fake_whisper, load
 
-from media_transcribe import cli, pipeline, transcribe
+from media_transcribe import cli, cloud, pipeline, transcribe
 
 MAI = "openrouter/microsoft/mai-transcribe-2.5"
 
@@ -157,7 +157,53 @@ def test_a_url_is_downloaded_and_the_media_deleted_after_the_run(
     stages = []
     pipeline.run(url, tmp_path, model=MAI, progress=lambda *event: stages.append(event))
     assert stages[-2:] == [("transcribe", None), ("transcribe", 1.0)]
-    assert not list(library_db.with_name("library-media").iterdir())
+    assert not list(library_db.with_name("library-cloud-media").iterdir())
+
+
+@pytest.mark.parametrize("first", ["tiny", MAI])
+def test_a_local_and_a_cloud_run_of_one_url_keep_their_own_media(
+    openrouter, ffmpeg, ytdlp, monkeypatch, library_db, tmp_path, first
+):
+    """One Run is made while the other is inside its model, holding its downloaded Media."""
+    ytdlp.result = load("youtube-video.json")
+    url = "https://youtu.be/nBVuemyrMgE"
+    second = MAI if first == "tiny" else "tiny"
+    kept = []
+
+    def run_the_other():
+        (media,) = library_db.parent.rglob("source.m4a")
+        pipeline.run(url, tmp_path / "other", model=second)
+        kept.append(media.exists())
+
+    def whisper(path, **options):
+        if first == "tiny":
+            run_the_other()
+        return RESULT
+
+    def answer(request, timeout=None):
+        if first == MAI:
+            run_the_other()
+        return openrouter.open(request, timeout)
+
+    fake_whisper(monkeypatch, whisper)
+    monkeypatch.setattr(cloud, "urlopen", answer)
+    pipeline.run(url, tmp_path / "out", model=first)
+    assert kept == [True]
+    assert not list(library_db.parent.rglob("source.m4a"))
+
+
+def test_a_failed_cloud_run_keeps_its_media_for_the_rerun(
+    openrouter, ffmpeg, ytdlp, library_db, tmp_path
+):
+    ytdlp.result = load("youtube-video.json")
+    url = "https://youtu.be/nBVuemyrMgE"
+    openrouter.status = 402
+    assert cli.main([url, "-o", str(tmp_path), "-m", MAI]) == 1
+    (kept,) = library_db.parent.rglob("source.m4a")
+    assert kept.relative_to(library_db.parent).parts[0] == "library-cloud-media"
+    openrouter.status = 200
+    assert cli.main([url, "-o", str(tmp_path), "-m", MAI]) == 0
+    assert not kept.exists()
 
 
 def test_a_missing_key_fails_before_the_download(ffmpeg, ytdlp, tmp_path, capsys):

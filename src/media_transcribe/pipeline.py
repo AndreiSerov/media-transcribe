@@ -71,11 +71,12 @@ def run(
         if stored is not None:
             _say_reused(stored, model)
         else:
-            if cloud.is_cloud_name(model):
+            in_cloud = cloud.is_cloud_name(model)
+            if in_cloud:
                 cloud.require_key()
             else:
                 transcribe.require_local_model(model)
-            with lib.run_lock(lambda: print("waiting for another Run", file=sys.stderr)):
+            with lib.run_lock(lambda: _say_waiting(in_cloud), cloud=in_cloud):
                 if time.time() - resolved_at > RERESOLVE_AFTER_SECONDS:
                     resolved = _resolve_again(resolved, source, browser, item)
                 if not force:
@@ -143,6 +144,11 @@ def _write_export(stored: library.Stored, out: Path, slug: str, with_json: bool)
     return path
 
 
+def _say_waiting(in_cloud: bool) -> None:
+    busy_with = "a Cloud model" if in_cloud else "Whisper"
+    print(f"waiting for another Run that is using {busy_with}", file=sys.stderr)
+
+
 def _say_reused(stored: library.Stored, model: str) -> None:
     print(
         f"Using the stored Transcript of {stored.title} ({model}); "
@@ -179,6 +185,12 @@ def _stage(report: Progress, name: str) -> Iterator[Callable[[float | None], Non
         report(name, 1.0)
 
 
+def _media_folder(lib: library.Library, in_cloud: bool) -> Path:
+    """Where Runs download to. One per queue, so a local and a Cloud Run never share files."""
+    kind = "cloud-media" if in_cloud else "media"
+    return lib.path.with_name(f"{lib.path.stem}-{kind}")
+
+
 def _transcribe(
     lib: library.Library,
     resolved: sources.ResolvedSource,
@@ -188,7 +200,7 @@ def _transcribe(
     progress: Progress | None,
 ) -> library.Stored:
     # Next to the Library, so a failed download is still there for the rerun to resume.
-    folder = lib.path.with_name(f"{lib.path.stem}-media") / resolved.slug
+    folder = _media_folder(lib, cloud.is_cloud_name(model)) / resolved.slug
     report = progress or (lambda stage, fraction: None)
     if isinstance(resolved, sources.ResolvedUrl):
         with _stage(report, "download") as update:
@@ -252,11 +264,11 @@ def import_folder(folder: Path, *, browser: str | None = None) -> ImportSummary:
         if (folder / "transcript.json").exists():
             folders = [folder]
         else:
-            media = f"{lib.path.stem}-media"
+            media = {_media_folder(lib, in_cloud).name for in_cloud in (False, True)}
             folders = sorted(
                 p
                 for p in folder.iterdir()
-                if p.is_dir() and not p.name.startswith(".") and p.name != media
+                if p.is_dir() and not p.name.startswith(".") and p.name not in media
             )
         outcomes = [_import_one(lib, old, browser) for old in folders]
     finally:
