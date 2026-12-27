@@ -119,7 +119,7 @@ def canonical_language(code: str) -> str:
 
 
 def full_name(model: str, language: str | None) -> str:
-    """The `openrouter/<author>/<model>` a Cloud model name stands for."""
+    """The `openrouter/<author>/<model>` a name stands for; language is a canonical code."""
     if model != PREFIX:
         return model
     return f"{PREFIX}/{LANGUAGE_MODELS.get(language, DEFAULT_MODEL)}"

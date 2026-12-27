@@ -12,3 +12,9 @@ From the review of 02 (all confirmed on made-up input):
 - [ ] A closing mark returned as its own word (`」`, a second `！`) stays on the line it closes.
 - [ ] Curly quotes and `…` get no spaces around them inside Chinese text.
 - [ ] An empty MP3 no longer garbles the error message (the base64 removal replaces an empty string).
+
+From the review of 04 (all confirmed, each pays twice for one recording):
+
+- [ ] Codes of languages on neither provider's list count as one too (`eu`/`eus`/`baq`, `sq`/`alb`, `bo`/`tib` and about 85 more ISO 639 pairs), because a full name can use a model that knows them. The README sentence about this limit goes.
+- [ ] Other codes in real use: `cmn` counts as `zh`, `jw` as `jv`, `iw` as `he`, `in` as `id`, and a region such as `en-US` is dropped.
+- [ ] A detected language reported by name (`english`) is stored as its code.
