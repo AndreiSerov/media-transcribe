@@ -8,9 +8,10 @@ from pathlib import Path
 
 import anyio
 import pytest
+from conftest import KEY
 from mcp import Client
 
-from media_transcribe import mcp_server, transcribe
+from media_transcribe import mcp_server, pipeline
 
 STUB = Path(__file__).parent / "stub_child.py"
 FAKE_WHISPER = Path(__file__).parent / "fake_mlx_whisper_for_child"
@@ -126,10 +127,34 @@ def test_a_child_that_dies_without_a_result_gives_its_exit_code_and_last_20_log_
     assert "log line 4" not in text
 
 
-def test_an_unknown_model_is_a_tool_error_naming_the_models():
-    result = call("transcribe", {"source": "ok", "model": "huge"})
+@pytest.mark.parametrize(
+    "model",
+    [
+        "turbo",
+        "large-v3",
+        "tiny",
+        "openrouter",
+        "openrouter/x-ai/grok-stt-2.0",
+        "openrouter/a/b:free",
+    ],
+)
+def test_the_tool_accepts_the_cli_model_names_and_passes_them_on_unchanged(model):
+    result = call("transcribe", {"source": "options", "model": model, "language": "KAT"})
+    seen = json.loads(result.content[0].text)
+    assert (seen["model"], seen["language"]) == (model, "KAT")
+
+
+def test_the_default_model_stays_local():
+    result = call("transcribe", {"source": "options"})
+    assert json.loads(result.content[0].text)["model"] == "turbo"
+
+
+@pytest.mark.parametrize("model", ["huge", "openrouter/x-ai", "x-ai/grok-stt-2.0"])
+def test_a_wrong_model_name_is_a_tool_error_with_the_message_the_cli_gives(model):
+    result = call("transcribe", {"source": "ok", "model": model})
     assert result.is_error
-    assert all(name in result.content[0].text for name in transcribe.MODELS)
+    message = f"Unknown model {model!r}; accepted: {pipeline.MODEL_FORMS}"
+    assert message in result.content[0].text
 
 
 def test_a_cancelled_call_kills_the_child_and_its_group(tmp_path):
@@ -540,3 +565,129 @@ def test_the_last_of_two_cancelled_calls_returns_after_child_and_grandchild_die(
 
     anyio.run(go)
     assert pids[2] == [False, False]
+
+
+def test_the_description_keeps_the_cloud_for_when_the_user_asked_for_it():
+    text = " ".join(call(None, None).tools[0].description.split())
+    assert "`openrouter/<author>/<model>`" in text
+    assert "only when the user asked for it" in text
+    assert "uploads the audio to OpenRouter" in text and "may keep it" in text
+    assert "costs money" in text
+    assert "OPENROUTER_API_KEY" in text
+    assert "Runs of each kind, local or Cloud, go one at a time" in text
+
+
+def test_the_key_reaches_the_child_through_the_environment_and_not_its_arguments(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    result = call("transcribe", {"source": "key", "model": "openrouter"})
+    seen = json.loads(result.content[0].text)
+    assert seen["reversed"] == KEY[::-1]
+    assert not any(KEY in argument for argument in seen["argv"])
+
+
+@pytest.mark.parametrize("source", ["keycrash", "keyerror"])
+def test_a_key_that_the_child_leaks_is_masked_in_the_tool_error(monkeypatch, source):
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    result = call("transcribe", {"source": source})
+    text = result.content[0].text
+    assert result.is_error
+    assert "***" in text
+    # Not even a piece of it, as a cap on a long log line could leave.
+    assert not any(KEY[start : start + 6] in text for start in range(len(KEY) - 5))
+
+
+# A real child, with the machine and the edges of the cloud module faked inside it.
+def real_child(setup):
+    code = textwrap.dedent(setup) + textwrap.dedent(
+        """
+        import runpy
+        runpy.run_module("media_transcribe.child", run_name="__main__", alter_sys=True)
+        """
+    )
+    return [sys.executable, "-c", code]
+
+
+@pytest.fixture
+def local_file(tmp_path, monkeypatch):
+    """A file to transcribe, with an ffmpeg that does nothing on the PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ffmpeg").write_text("#!/bin/sh\n")
+    (bin_dir / "ffmpeg").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    return {"source": str(audio), "out": str(tmp_path / "out")}
+
+
+NO_METAL = """
+    from media_transcribe import transcribe
+    transcribe.on_apple_silicon = lambda: False
+"""
+
+
+def test_a_missing_key_is_the_tool_error_text(local_file, monkeypatch):
+    monkeypatch.setattr(mcp_server, "CHILD_COMMAND", real_child(NO_METAL))
+    result = call("transcribe", local_file | {"model": "openrouter"})
+    assert result.is_error
+    assert "Set OPENROUTER_API_KEY to use a Cloud model." in result.content[0].text
+
+
+def test_a_local_model_that_cannot_run_here_tells_the_agent_to_ask_the_user(
+    local_file, monkeypatch
+):
+    monkeypatch.setattr(mcp_server, "CHILD_COMMAND", real_child(NO_METAL))
+    result = call("transcribe", local_file)
+    assert result.is_error
+    text = result.content[0].text
+    assert "The local model turbo needs a Mac with Apple Silicon." in text
+    assert 'model="openrouter"' in text
+    assert "Ask the user" in text and "costs money" in text
+
+
+def test_other_errors_carry_no_advice_about_the_cloud():
+    result = call("transcribe", {"source": "error"})
+    assert "Ask the user" not in result.content[0].text
+
+
+# Stands in for ffmpeg and OpenRouter in a real child. `answer` is completed by each test.
+FAKE_CLOUD = """
+    import io, json, os, subprocess
+    from pathlib import Path
+    from media_transcribe import cloud
+
+    def to_mp3(command, **kwargs):
+        Path(command[-1]).write_bytes(b"ID3")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    def answer(request, timeout=None):
+        key = os.environ["OPENROUTER_API_KEY"]
+        assert request.get_header("Authorization") == f"Bearer {key}"
+        words = [{"word": "Hello.", "start": 0.0, "end": 0.5}]
+        return io.BytesIO(json.dumps({"words": words, "usage": {"cost": 0.01}}).encode())
+
+    def fail(request, timeout=None):
+        raise RuntimeError("boom")
+
+    cloud.run_ffmpeg = to_mp3
+"""
+
+
+def test_a_cloud_run_through_a_real_child_returns_the_export(local_file, monkeypatch):
+    setup = FAKE_CLOUD + "    cloud.urlopen = answer\n"
+    monkeypatch.setattr(mcp_server, "CHILD_COMMAND", real_child(setup))
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    result = call("transcribe", local_file | {"model": "openrouter"})
+    assert not result.is_error
+    assert Path(result.content[0].text).read_text(encoding="utf-8") == "[00:00:00] Hello.\n"
+
+
+def test_the_log_of_a_crashed_cloud_run_does_not_hold_the_key(local_file, monkeypatch):
+    setup = FAKE_CLOUD + "    cloud.urlopen = fail\n"
+    monkeypatch.setattr(mcp_server, "CHILD_COMMAND", real_child(setup))
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    result = call("transcribe", local_file | {"model": "openrouter"})
+    assert result.is_error
+    text = result.content[0].text
+    assert "RuntimeError: boom" in text
+    assert KEY not in text and "***" not in text

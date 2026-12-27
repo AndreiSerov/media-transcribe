@@ -22,28 +22,39 @@ import anyio.abc
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from media_transcribe import transcribe
+from media_transcribe import cloud, pipeline
+from media_transcribe.errors import UserError
 
 server = MCPServer("media-transcribe")
 # The seam: the command that starts a child, to which the options are appended as one JSON
 # argument. Tests replace it with a stub script.
 CHILD_COMMAND = [sys.executable, "-m", "media_transcribe.child"]
 _STDERR_LINES = 20
+_ASK_FIRST = (
+    f'In this tool that is model="{cloud.PREFIX}". Ask the user before using it: it uploads '
+    "the audio to OpenRouter and costs money."
+)
 
 
 @server.tool(
     name="transcribe",
     description=(
         "Transcribe a Source, a URL (YouTube, Boosty, podcast, RSS feed) or a local media "
-        "path, with Whisper on this Mac and return the absolute path of the Export "
-        "`.txt`. A Run takes minutes. Runs queue and go one at a time, and a retry joins a "
-        "Run in progress instead of starting another, when its Source, model, language, "
-        "Item, browser and `out` match too. The Export lands in `out`, which defaults to a "
-        "`transcripts` folder in the MCP server's working folder; pass an absolute `out` "
-        "inside your workspace if you need to read the files there. `force` transcribes "
-        "again even when the Library already holds the Transcript. With a progress token the "
-        "call reports progress from 0 to 1 and a message naming the stage: the download "
-        "(a URL only) covers 0 to 0.29 and Whisper 0.3 to 1."
+        "path, and return the absolute path of the Export `.txt`. `model` is a local model, "
+        "`turbo` (default), `large-v3` or `tiny`, run with Whisper on this machine, or a "
+        "Cloud model, `openrouter` or `openrouter/<author>/<model>`. Use a Cloud model only "
+        "when the user asked for it: it uploads the audio to OpenRouter and a provider that "
+        "may keep it, and it costs money. If a local model can't run here, ask the user "
+        "instead of switching yourself. A Cloud model needs OPENROUTER_API_KEY in the MCP "
+        "server's environment; never pass a key as an argument. A Run takes minutes. Runs "
+        "of each kind, local or Cloud, go one at a time, and a retry joins a Run in progress "
+        "instead of starting another, when its Source, model, language, Item, browser and "
+        "`out` match too. The Export lands in `out`, which defaults to a `transcripts` "
+        "folder in the MCP server's working folder; pass an absolute `out` inside your "
+        "workspace if you need to read the files there. `force` transcribes again even when "
+        "the Library already holds the Transcript. With a progress token the call reports "
+        "progress from 0 to 1 and a message naming the stage: the download (a URL only) "
+        "covers 0 to 0.29 and the transcription 0.3 to 1."
     ),
 )
 async def transcribe_source(
@@ -56,8 +67,10 @@ async def transcribe_source(
     force: bool = False,
     ctx: Context | None = None,
 ) -> str:
-    if model not in transcribe.MODELS:
-        raise ToolError(f"Unknown model {model!r}; choose one of {', '.join(transcribe.MODELS)}")
+    try:
+        pipeline.check_model(model)
+    except UserError as error:
+        raise ToolError(str(error)) from None
     options = {
         "source": source,
         "out": os.path.abspath(out or "transcripts"),
@@ -222,6 +235,12 @@ async def _lines(stream: anyio.abc.ByteReceiveStream, *, keep: int | None = None
         yield bytes(buffer).decode(errors="replace")
 
 
+def _mask_key(text: str) -> str:
+    """text with the OpenRouter key starred out, at the same length, so a cap on it still holds."""
+    key = os.environ.get(cloud.KEY_VARIABLE, "").strip()
+    return text.replace(key, "*" * len(key)) if key else text
+
+
 async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
     result: dict | None = None
     tail: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES)
@@ -251,8 +270,11 @@ async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
                 publish(event)
 
     async def read_stderr() -> None:
-        async for line in _lines(process.stderr, keep=_PARTIAL_LINE_BYTES):
-            tail.append(line)
+        # A cap can cut through a key and leave a piece that no longer matches. Keeping one
+        # key's length more, then masking and cutting again, drops that piece.
+        keep = _PARTIAL_LINE_BYTES + len(os.environ.get(cloud.KEY_VARIABLE, ""))
+        async for line in _lines(process.stderr, keep=keep):
+            tail.append(_mask_key(line)[-_PARTIAL_LINE_BYTES:])
 
     try:
         async with anyio.create_task_group() as tg:
@@ -278,7 +300,11 @@ async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
         log = "\n".join(tail)
         raise ToolError(f"The Run ended without a result (exit code {process.returncode}).\n{log}")
     if not result["ok"]:
-        raise ToolError(str(result["error"]))
+        error = _mask_key(str(result["error"]))
+        # The shared error offers a CLI option, which an agent must not take up by itself.
+        if f"-m {cloud.PREFIX}" in error:
+            error = f"{error} {_ASK_FIRST}"
+        raise ToolError(error)
     return str(result["path"])
 
 

@@ -67,7 +67,7 @@ A full name reuses only that model's Transcript.
 - **Models:** the model must return word times. One that doesn't, such as `mistralai/voxtral-mini-transcribe-3-1`, gives an error after the request has been paid for.
 - **Length:** the recording goes in one request for now. Up to about 15 minutes is the supported length.
 
-The Transcript is stored under the full name, which `list` shows. `export -m` takes a full name, or `openrouter` for the newest Cloud Transcript. The MCP tool takes local models only.
+The Transcript is stored under the full name, which `list` shows. `export -m` takes a full name, or `openrouter` for the newest Cloud Transcript. The MCP tool takes the same names (see [Agents in a sandbox](#agents-in-a-sandbox)).
 
 ### `export` and `list`
 
@@ -103,7 +103,12 @@ Whisper needs the Metal GPU, and the sandbox of the Codex app and the ChatGPT ap
 - If Codex reports that the server failed to start, set `command` in `.codex/config.toml` to the absolute path from `which uv`: an app launched from the Dock may not have `~/.local/bin` on its PATH.
 - Claude Code, if you want it there too: `claude mcp add media-transcribe -- uv run --directory <repo> media-transcribe-mcp`.
 
-The tool is `transcribe(source, model, language, item, browser, out, force)` and returns the path of the Export `.txt`. A run takes minutes, in a child process of the server that ends with it. Runs queue and go one at a time across the machine, and a retry of a call for the same Source, model, language, Item, `browser` and `out` (with or without `force`) joins the Run in progress instead of starting another. A cancelled call stops the Run only when no other call waits for it. When the client sends a progress token, the call reports progress on a 0 to 1 scale with a message naming the stage: the download (a URL only) covers 0 to 0.29 and Whisper 0.3 to 1. Calls that joined one Run each get the notifications on their own token, from the moment they joined. `out` defaults to `transcripts` in the MCP server's working folder; an agent that needs the files in its workspace passes an absolute `out` there.
+For Cloud models the server needs `OPENROUTER_API_KEY` in its own environment, which its Runs inherit; setting it in the agent's shell does nothing. Keep the key out of the repository and off command lines:
+
+- From a file, for either client: keep a line `OPENROUTER_API_KEY=...` in a file that git ignores, such as `.env`, and let `uv` load it. In `.codex/config.toml` that is `args = ["run", "--env-file", "<absolute path to the file>", "media-transcribe-mcp"]`. For Claude Code it is `claude mcp add media-transcribe -- uv run --directory <repo> --env-file <absolute path to the file> media-transcribe-mcp` (if you added the server before, run `claude mcp remove media-transcribe` first). `uv` refuses to start the server when the file is missing, so don't commit this change to `.codex/config.toml`.
+- From Codex's environment: add `env_vars = ["OPENROUTER_API_KEY"]` under `[mcp_servers.media-transcribe]` in `.codex/config.toml`. It names the variable and holds no key. It works only if Codex itself has the variable, which an app launched from the Dock may not.
+
+The tool is `transcribe(source, model, language, item, browser, out, force)` and returns the path of the Export `.txt`. `model` takes the same names as `-m` and defaults to the local `turbo`. A Cloud model uploads the audio and costs money (see [Cloud models](#cloud-models)), so the tool's description tells the agent to use one only when you ask for it. A run takes minutes, in a child process of the server that ends with it. Runs of each kind, local or Cloud, go one at a time across the machine, and a retry of a call for the same Source, model, language, Item, `browser` and `out` (with or without `force`) joins the Run in progress instead of starting another. A cancelled call stops the Run only when no other call waits for it. When the client sends a progress token, the call reports progress on a 0 to 1 scale with a message naming the stage: the download (a URL only) covers 0 to 0.29 and the transcription 0.3 to 1. Calls that joined one Run each get the notifications on their own token, from the moment they joined. `out` defaults to `transcripts` in the MCP server's working folder; an agent that needs the files in its workspace passes an absolute `out` there.
 
 ## Limits
 

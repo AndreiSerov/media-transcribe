@@ -5,7 +5,8 @@ progressslow: one progress event, then as slow. crash: log 25 lines and die with
 exit code 3, no result. wait: record the pids of itself and a grandchild in `out`/pids, then wait
 for the result like a long Run, with the real stdin watcher. slow: append its pid to `out`/starts,
 then return the result once `out`/release exists. ignore: as wait, but ignores
-SIGTERM and SIGHUP.
+SIGTERM and SIGHUP. key: report the argv and, reversed, the OpenRouter key from the environment.
+keycrash, keyerror: leak that key into the log of a crash, or into an error result.
 """
 
 import json
@@ -43,6 +44,18 @@ elif mode == "progress":
     say(ok=True, path="/exports/done.txt")
 elif mode == "options":
     say(ok=True, path=json.dumps(options, sort_keys=True))
+elif mode == "key":
+    # Reversed, so that the server's masking of the key can't hide what arrived.
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    say(ok=True, path=json.dumps({"argv": sys.argv, "reversed": key[::-1]}))
+elif mode == "keycrash":
+    key = os.environ["OPENROUTER_API_KEY"]
+    print(f"Authorization: Bearer {key}", file=sys.stderr)
+    # One unbroken line, so that the server's cap on it cuts through a key.
+    sys.stderr.write(key * 500)
+    sys.exit(3)
+elif mode == "keyerror":
+    say(ok=False, error=f"refused: {os.environ['OPENROUTER_API_KEY']}")
 elif mode == "crash":
     for number in range(25):
         print(f"log line {number}", file=sys.stderr)
