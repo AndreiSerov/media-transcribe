@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+from support import path_with_stub_ffmpeg
+
 FAKE_WHISPER = Path(__file__).parent / "fake_mlx_whisper_for_child"
 SCRIPT = (
     "import sys; from pathlib import Path; from media_transcribe import pipeline; "
@@ -27,13 +29,9 @@ def test_the_second_process_waits_then_reuses_the_first_ones_transcript(tmp_path
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
     calls = tmp_path / "calls"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "ffmpeg").write_text("#!/bin/sh\n")
-    (bin_dir / "ffmpeg").chmod(0o755)
     env = {
         **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "PATH": path_with_stub_ffmpeg(tmp_path),
         "PYTHONPATH": os.pathsep.join([str(FAKE_WHISPER), *sys.path[1:]]),
         "FAKE_WHISPER_CALLS": str(calls),
         "FAKE_WHISPER_SLEEP": "5",

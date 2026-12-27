@@ -1,4 +1,5 @@
 import json
+import platform
 import shutil
 import sys
 import types
@@ -9,6 +10,24 @@ from support import RESULT, fail_import, fake_whisper, load
 
 from media_transcribe import cli, sources, transcribe
 from media_transcribe.errors import UserError
+
+# Taken at import, before the autouse `apple_silicon` fixture replaces it.
+REAL_ON_APPLE_SILICON = transcribe.on_apple_silicon
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "expected"),
+    [
+        ("darwin", "arm64", True),
+        ("darwin", "x86_64", False),
+        ("linux", "x86_64", False),
+        ("linux", "aarch64", False),
+    ],
+)
+def test_apple_silicon_is_an_arm_mac_and_nothing_else(monkeypatch, system, machine, expected):
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    assert REAL_ON_APPLE_SILICON() is expected
 
 
 def run_with_defaults(tmp_path, **overrides):
@@ -208,6 +227,15 @@ def test_installed_mlx_whisper_still_has_the_progress_bar_hook_point():
     assert "tqdm.tqdm(" in source
     assert "total=content_frames" in source
     assert "pbar.update(" in source
+
+
+def test_installed_huggingface_hub_still_has_the_progress_bar_switch():
+    # transcribe.run turns Hugging Face's bars off and on again. The other tests use a stand-in.
+    pytest.importorskip("huggingface_hub", reason="installed only on Apple Silicon")
+    from huggingface_hub import utils
+
+    for name in ("are_progress_bars_disabled", "disable_progress_bars", "enable_progress_bars"):
+        assert callable(getattr(utils, name, None)), name
 
 
 def test_run_forwards_whisper_bar_fractions_and_prints_nothing_itself(

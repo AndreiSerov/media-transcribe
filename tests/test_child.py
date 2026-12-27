@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from support import path_with_stub_ffmpeg
 
 FAKE_WHISPER = Path(__file__).parent / "fake_mlx_whisper_for_child"
 
@@ -14,13 +15,8 @@ FAKE_WHISPER = Path(__file__).parent / "fake_mlx_whisper_for_child"
 @pytest.fixture
 def child_env(tmp_path):
     """An environment with a fake ffmpeg and a fake mlx_whisper, for a real child."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    ffmpeg = bin_dir / "ffmpeg"
-    ffmpeg.write_text("#!/bin/sh\n")
-    ffmpeg.chmod(0o755)
     env = dict(os.environ)
-    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["PATH"] = path_with_stub_ffmpeg(tmp_path)
     env["PYTHONPATH"] = str(FAKE_WHISPER)
     return env
 

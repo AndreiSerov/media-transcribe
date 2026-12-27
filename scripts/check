@@ -4,6 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Without rg the step below would pass having searched nothing.
+if ! command -v rg >/dev/null; then
+    echo "scripts/check needs ripgrep (rg): brew install ripgrep, or sudo apt install ripgrep" >&2
+    exit 1
+fi
 # Wording that went stale when the Export replaced the Transcript folder.
 if rg -n -i "Transcript path|transcript\.txt|path of transcript" AGENTS.md README.md GLOSSARY.md docs src; then
     echo "stale wording: say Export path, not Transcript path or transcript.txt" >&2

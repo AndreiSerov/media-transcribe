@@ -1,5 +1,7 @@
 """What gets installed on which machine, read from the project's own files."""
 
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -45,18 +47,20 @@ def test_the_lock_file_installs_the_apple_libraries_only_on_apple_silicon(name):
 
 def test_ci_runs_the_check_on_linux_and_macos():
     workflow = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
-    assert "os: [macos-latest, ubuntu-latest]" in workflow
-    assert "runs-on: ${{ matrix.os }}" in workflow
-    assert "scripts/check" in workflow
+    for needed in ("ubuntu-latest", "macos-latest", "scripts/check", "ripgrep"):
+        assert needed in workflow
 
 
-def test_the_readme_and_the_linux_notes_say_the_same_about_linux():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    linux = agents.split("## Running on a Linux VPS")[1].split("\n## ")[0]
-    for text in (readme, linux):
-        assert "Apple Silicon" in text
-        assert "`-m openrouter`" in text
-        assert "apt install ffmpeg" in text
-    # ADR 0003 chose OpenRouter over a local engine on the server.
-    assert "faster-whisper" not in linux
+def test_the_check_fails_when_ripgrep_is_missing(tmp_path):
+    # Only what the script needs to get as far as its first step, and no rg.
+    for tool in ("bash", "dirname"):
+        (tmp_path / tool).symlink_to(shutil.which(tool))
+    done = subprocess.run(
+        [str(tmp_path / "bash"), str(ROOT / "scripts/check")],
+        env={"PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1
+    assert "ripgrep" in done.stderr

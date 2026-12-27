@@ -88,6 +88,8 @@ The tool is `transcribe(source, model, language, item, browser, out, force)` and
 
 ## Development
 
+`scripts/check` runs everything CI does. It needs ripgrep (`rg`): `brew install ripgrep` on macOS, `sudo apt install ripgrep` on Debian or Ubuntu.
+
 ```sh
 uv run pytest && uv run ruff check && uv run ruff format --check
 ```

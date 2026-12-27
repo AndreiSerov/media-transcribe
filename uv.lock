@@ -867,6 +867,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "import-linter" },
+    { name = "packaging" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "tqdm" },
@@ -883,6 +884,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "import-linter", specifier = ">=2.17" },
+    { name = "packaging", specifier = ">=24" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.8" },
     { name = "tqdm", specifier = ">=4" },
