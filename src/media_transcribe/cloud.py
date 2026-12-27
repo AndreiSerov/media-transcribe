@@ -26,6 +26,32 @@ URL = "https://openrouter.ai/api/v1/audio/transcriptions"
 KEY_VARIABLE = "OPENROUTER_API_KEY"
 PREFIX = "openrouter"
 DEFAULT_MODEL = "microsoft/mai-transcribe-2.5"
+# Bare `openrouter` takes DEFAULT_MODEL, except for a language it doesn't list and Scribe does.
+# Read on 2026-12-27 from the "MAI-Transcribe supported languages" table, column 2.5, of
+# https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support and from
+# https://elevenlabs.io/docs/capabilities/speech-to-text. The codes are canonical ones (see
+# canonical_language). Norwegian is left to the default: MAI lists `nb`. A real Run showed that
+# Scribe returns word times; it is untested on speech in the languages of this table.
+_SCRIBE_ONLY = (
+    "am ast be ceb ny ff lg ka ha ig ga kea km ku ky lo ln luo lb mt mi mn nso oc ps sn sd si so "
+    "tg umb uz wo xh zu"
+)
+LANGUAGE_MODELS = dict.fromkeys(_SCRIBE_ONLY.split(), "elevenlabs/scribe-v3")
+# Other codes of a language either list holds, each before the one code a Cloud Run keeps:
+# ISO 639-1 where there is one. ISO 639-3 first, then the other ISO 639-2 codes and Norwegian's.
+_ALIASES = (
+    "afr:af amh:am ara:ar hye:hy asm:as aze:az bel:be ben:bn bos:bs bul:bg mya:my cat:ca nya:ny "
+    "hrv:hr ces:cs dan:da nld:nl eng:en est:et fin:fi fra:fr ful:ff glg:gl lug:lg kat:ka deu:de "
+    "ell:el guj:gu hau:ha heb:he hin:hi hun:hu isl:is ibo:ig ind:id gle:ga ita:it jpn:ja jav:jv "
+    "kan:kn kaz:kk khm:km kor:ko kur:ku kir:ky lao:lo lav:lv lin:ln lit:lt ltz:lb mkd:mk msa:ms "
+    "mal:ml mlt:mt zho:zh mri:mi mar:mr mon:mn nep:ne nor:no oci:oc ori:or pus:ps fas:fa pol:pl "
+    "por:pt pan:pa ron:ro rus:ru srp:sr sna:sn snd:sd sin:si slk:sk slv:sl som:so spa:es swa:sw "
+    "swe:sv tam:ta tgk:tg tel:te tha:th tur:tr ukr:uk urd:ur uzb:uz vie:vi cym:cy wol:wo xho:xh "
+    "zul:zu "
+    "arm:hy bur:my chi:zh cze:cs dut:nl fre:fr geo:ka ger:de gre:el ice:is mac:mk mao:mi may:ms "
+    "per:fa rum:ro slo:sk wel:cy nb:no nn:no nob:no nno:no"
+)
+_CANONICAL = dict(pair.split(":") for pair in _ALIASES.split())
 # Longer than the 60 seconds OpenRouter gives a provider, so its own error arrives.
 TIMEOUT_SECONDS = 180
 CHUNK_SECONDS = 900
@@ -97,9 +123,17 @@ def is_cloud_name(model: str) -> bool:
     return _NAME.fullmatch(model) is not None
 
 
+def canonical_language(code: str) -> str:
+    """The one code a Cloud Run keeps for a language; an unknown code is only lowercased."""
+    code = code.lower()
+    return _CANONICAL.get(code, code)
+
+
 def full_name(model: str, language: str | None) -> str:
-    """The `openrouter/<author>/<model>` a Cloud model name stands for."""
-    return f"{PREFIX}/{DEFAULT_MODEL}" if model == PREFIX else model
+    """The `openrouter/<author>/<model>` a name stands for; language is a canonical code."""
+    if model != PREFIX:
+        return model
+    return f"{PREFIX}/{LANGUAGE_MODELS.get(language, DEFAULT_MODEL)}"
 
 
 def require_key() -> str:
@@ -152,7 +186,7 @@ def run(
                 costs.append(error.cost)
             error.paid, error.cost = bool(costs), _total(costs)
             raise
-    main = language or _main_language(languages, [words for _, words in chunks])
+    main = canonical_language(language or _main_language(languages, [words for _, words in chunks]))
     return Result(Transcript(segments(join(chunks)), main, model), _total(costs))
 
 

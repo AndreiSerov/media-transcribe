@@ -61,15 +61,15 @@ def run(
         )
         raise UserError(f"ffmpeg is required: {how}")
     language = language.lower() if language else None
-    if cloud.is_cloud_name(model):
-        model = cloud.full_name(model, language)
+    if language and cloud.is_cloud_name(model):
+        language = cloud.canonical_language(language)
     resolved = sources.resolve(source, browser, item)
     resolved_at = time.time()
     lib = library.open_library()
     try:
-        stored = None if force else lib.find(resolved.key, model=model, language=language)
+        stored = None if force else _find(lib, resolved.key, model, language)
         if stored is not None:
-            _say_reused(stored, model)
+            _say_reused(stored)
         else:
             if cloud.is_cloud_name(model):
                 cloud.require_key()
@@ -79,11 +79,12 @@ def run(
                 if time.time() - resolved_at > RERESOLVE_AFTER_SECONDS:
                     resolved = _resolve_again(resolved, source, browser, item)
                 if not force:
-                    stored = lib.find(resolved.key, model=model, language=language)
+                    stored = _find(lib, resolved.key, model, language)
                 if stored is not None:
-                    _say_reused(stored, model)
+                    _say_reused(stored)
                 else:
-                    stored = _transcribe(lib, resolved, source, model, language, progress)
+                    name = cloud.full_name(model, language)
+                    stored = _transcribe(lib, resolved, source, name, language, progress)
         return _write_export(stored, out, resolved.slug, with_json)
     finally:
         lib.close()
@@ -101,10 +102,9 @@ def export_stored(
     """Write the Export of a stored Transcript without a Run; target is a Source or a Source key.
 
     A Source is resolved for its key only (no download); a Source key needs no network.
-    Without a model the newest Transcript of the key is exported.
+    Without a model the newest Transcript of the key is exported, and bare `openrouter`
+    takes the newest one from any Cloud model.
     """
-    if model is not None and cloud.is_cloud_name(model):
-        model = cloud.full_name(model, None)
     if sources.is_key(target):
         key, slug = target, None
     else:
@@ -112,15 +112,19 @@ def export_stored(
         key, slug = resolved.key, resolved.slug
     lib = library.open_library()
     try:
-        stored = lib.find_model(key, model)
+        stored = lib.find_model(key, None) if model is None else _find(lib, key, model, None)
         # One Export per Source: name it as a Run does, after the newest title stored.
         newest = lib.find_model(key, None)
     finally:
         lib.close()
     if stored is None:
-        which = f" from the model {model}" if model else ""
+        which, option = "", ""
+        if model:
+            named = {cloud.PREFIX: "a Cloud model"}.get(model, f"the model {model}")
+            which, option = f" from {named}", f" -m {model}"
         raise UserError(
-            f"No Transcript{which} is stored for {key}. Run `media-transcribe <Source>` first."
+            f"No Transcript{which} is stored for {key}. "
+            f"Run `media-transcribe <Source>{option}` first."
         )
     slug = slug or sources.slug_of_key(key, newest.title)
     return _write_export(stored, out, slug, with_json)
@@ -143,9 +147,18 @@ def _write_export(stored: library.Stored, out: Path, slug: str, with_json: bool)
     return path
 
 
-def _say_reused(stored: library.Stored, model: str) -> None:
+def _find(
+    lib: library.Library, key: str, model: str, language: str | None
+) -> library.Stored | None:
+    """The stored Transcript a Run returns: bare `openrouter` takes any Cloud model's."""
+    if model == cloud.PREFIX:
+        return lib.find_newest(key, prefix=f"{cloud.PREFIX}/", language=language)
+    return lib.find(key, model=model, language=language)
+
+
+def _say_reused(stored: library.Stored) -> None:
     print(
-        f"Using the stored Transcript of {stored.title} ({model}); "
+        f"Using the stored Transcript of {stored.title} ({stored.transcript.model}); "
         "pass --force to transcribe it again.",
         file=sys.stderr,
     )
