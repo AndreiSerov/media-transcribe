@@ -2,6 +2,7 @@
 
 import importlib.abc
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -32,3 +33,13 @@ def fail_import(monkeypatch, message):
     monkeypatch.delitem(sys.modules, "mlx_whisper", raising=False)
     monkeypatch.setattr(sys, "meta_path", [Finder(), *sys.meta_path])
     return asked
+
+
+def path_with_stub_ffmpeg(folder: Path) -> str:
+    """A PATH for a child process that finds an ffmpeg which does nothing, in `folder`/bin."""
+    bin_dir = folder / "bin"
+    bin_dir.mkdir()
+    ffmpeg = bin_dir / "ffmpeg"
+    ffmpeg.write_text("#!/bin/sh\n")
+    ffmpeg.chmod(0o755)
+    return f"{bin_dir}{os.pathsep}{os.environ['PATH']}"

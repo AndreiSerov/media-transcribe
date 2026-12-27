@@ -12,5 +12,8 @@ Code, docs and logs use these terms. `/grill-with-docs` adds to this file as ter
 | Library | The one store of every Transcript for a project checkout or a deployment | database (in docs), cache, archive |
 | Export | A `.txt` (and with `--json` a `.json`) file written from the Library for one Transcript. Its path is what a Run returns | output file, dump |
 | Whisper | The speech-to-text model, currently run through `mlx-whisper` on Apple Silicon | ASR, engine |
-| Run | One pass from a Source to its Transcript: Media, then Whisper, then the Library and an Export | job, task |
+| Cloud model | A hosted speech-to-text model reached through OpenRouter, named `openrouter/<author>/<model>`; it takes the place of Whisper in a Run | remote Whisper, API |
+| Chunk | A stretch of a Run's audio sent to a Cloud model in one request, overlapping the next one | part, piece |
+| Seam | The place in the overlap of two Chunks where the Transcript passes from one to the other | join, cut |
+| Run | One pass from a Source to its Transcript: Media, then Whisper or a Cloud model, then the Library and an Export | job, task |
 | MCP server | The `media-transcribe-mcp` process through which an agent starts a Run outside the agent's sandbox | server, daemon |

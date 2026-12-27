@@ -1,5 +1,8 @@
 import json
+import platform
 import shutil
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -7,6 +10,24 @@ from support import RESULT, fail_import, fake_whisper, load
 
 from media_transcribe import cli, sources, transcribe
 from media_transcribe.errors import UserError
+
+# Taken at import, before the autouse `apple_silicon` fixture replaces it.
+REAL_ON_APPLE_SILICON = transcribe.on_apple_silicon
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "expected"),
+    [
+        ("darwin", "arm64", True),
+        ("darwin", "x86_64", False),
+        ("linux", "x86_64", False),
+        ("linux", "aarch64", False),
+    ],
+)
+def test_apple_silicon_is_an_arm_mac_and_nothing_else(monkeypatch, system, machine, expected):
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    assert REAL_ON_APPLE_SILICON() is expected
 
 
 def run_with_defaults(tmp_path, **overrides):
@@ -198,7 +219,9 @@ def test_installed_mlx_whisper_still_has_the_progress_bar_hook_point():
     import importlib.util
 
     spec = importlib.util.find_spec("mlx_whisper")
-    assert spec is not None and spec.origin
+    if spec is None:
+        pytest.skip("mlx-whisper is installed only on Apple Silicon")
+    assert spec.origin
     source = Path(spec.origin).with_name("transcribe.py").read_text(encoding="utf-8")
     assert "import tqdm\n" in source
     assert "tqdm.tqdm(" in source
@@ -206,12 +229,18 @@ def test_installed_mlx_whisper_still_has_the_progress_bar_hook_point():
     assert "pbar.update(" in source
 
 
+def test_installed_huggingface_hub_still_has_the_progress_bar_switch():
+    # transcribe.run turns Hugging Face's bars off and on again. The other tests use a stand-in.
+    pytest.importorskip("huggingface_hub", reason="installed only on Apple Silicon")
+    from huggingface_hub import utils
+
+    for name in ("are_progress_bars_disabled", "disable_progress_bars", "enable_progress_bars"):
+        assert callable(getattr(utils, name, None)), name
+
+
 def test_run_forwards_whisper_bar_fractions_and_prints_nothing_itself(
     tmp_path, monkeypatch, capsys
 ):
-    import sys
-    import types
-
     import tqdm as real_tqdm
 
     seen_class = []
@@ -279,9 +308,6 @@ def test_main_ends_the_bar_line_when_the_run_is_interrupted(monkeypatch, capsys)
 
 
 def test_cli_shows_whisper_fractions(has_ffmpeg, tmp_path, monkeypatch, capsys):
-    import sys
-    import types
-
     import tqdm as real_tqdm
 
     def whisper(path, **options):
@@ -299,22 +325,32 @@ def test_cli_shows_whisper_fractions(has_ffmpeg, tmp_path, monkeypatch, capsys):
     assert "transcribe [############------------]  50%" in capsys.readouterr().err
 
 
+def fake_hf_bars(monkeypatch):
+    """A stand-in for `huggingface_hub.utils`, which only Apple Silicon has installed."""
+    off = [False]
+    utils = types.SimpleNamespace(
+        are_progress_bars_disabled=lambda: off[0],
+        disable_progress_bars=lambda: off.__setitem__(0, True),
+        enable_progress_bars=lambda: off.__setitem__(0, False),
+    )
+    monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(utils=utils))
+    monkeypatch.setitem(sys.modules, "huggingface_hub.utils", utils)
+    return utils
+
+
 def test_swap_and_hf_restored_when_whisper_raises(tmp_path, monkeypatch):
-    import sys
-    import types
-
     import tqdm as real_tqdm
-    from huggingface_hub.utils import are_progress_bars_disabled
 
+    hf = fake_hf_bars(monkeypatch)
     module = types.SimpleNamespace(tqdm=real_tqdm)
     monkeypatch.setitem(sys.modules, "mlx_whisper.transcribe", module)
 
     def boom(path, **options):
-        assert are_progress_bars_disabled()
+        assert hf.are_progress_bars_disabled()
         raise RuntimeError("boom")
 
     fake_whisper(monkeypatch, boom)
     with pytest.raises(RuntimeError):
         transcribe.run(tmp_path / "a.mp3", model="tiny", language=None)
     assert module.tqdm is real_tqdm
-    assert not are_progress_bars_disabled()
+    assert not hf.are_progress_bars_disabled()

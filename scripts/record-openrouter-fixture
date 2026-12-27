@@ -1,0 +1,25 @@
+#!/usr/bin/env -S uv run python
+"""Record what OpenRouter answers about a public clip, without anything about the account.
+
+It costs money and needs OPENROUTER_API_KEY, so it is run by hand:
+
+    uv run --env-file .env scripts/record-openrouter-fixture <url> <author>/<model> <out.json>
+"""
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+from media_transcribe import cloud, sources
+
+# Only these are kept: an answer may also carry ids of the account or the request.
+KEPT = ("text", "language", "duration", "segments", "words")
+
+url, model, out = sys.argv[1:4]
+with tempfile.TemporaryDirectory() as folder:
+    media = sources.fetch(sources.resolve(url), Path(folder))
+    answer = cloud.answer(media.path, model=f"{cloud.PREFIX}/{model}", language=None)
+recorded = {name: answer[name] for name in KEPT if name in answer}
+recorded["usage"] = {k: v for k, v in answer["usage"].items() if k in ("seconds", "cost")}
+Path(out).write_text(json.dumps(recorded, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

@@ -1,12 +1,29 @@
 import copy
+import io
+import json
+import math
 import os
 import shutil
+import subprocess
+from email.message import Message
 from pathlib import Path
 from typing import ClassVar
+from urllib.error import HTTPError
 
 import pytest
+from support import load
 
-from media_transcribe import sources
+from media_transcribe import cloud, sources, transcribe
+
+
+@pytest.fixture(autouse=True)
+def apple_silicon(monkeypatch):
+    """Play a Mac with Apple Silicon, so the faked Whisper runs on any machine.
+
+    A test of another machine replaces `on_apple_silicon` again. Child processes get the same
+    from the `sitecustomize.py` next to their fake `mlx_whisper`.
+    """
+    monkeypatch.setattr(transcribe, "on_apple_silicon", lambda: True)
 
 
 @pytest.fixture
@@ -87,3 +104,105 @@ def library_db(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("library") / "library.db"
     monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(path))
     return path
+
+
+KEY = "sk-or-test-0123456789"
+
+
+@pytest.fixture(autouse=True)
+def no_real_openrouter(monkeypatch):
+    """No test sends a request or sees the machine's key; the `openrouter` fake replaces this."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test reached for the real OpenRouter")
+
+    monkeypatch.setattr(cloud, "urlopen", refuse)
+
+
+@pytest.fixture
+def openrouter(monkeypatch):
+    """Fake the HTTP call to OpenRouter, with a key set.
+
+    It answers `answer` (a recorded response by default), or `status` with an error body.
+    `answers`, when set, holds one answer (or an exception to raise) for each request in order.
+    Nothing really waits before a retry: `pauses` holds the seconds asked for.
+    """
+
+    class Fake:
+        answer: ClassVar[dict] = load("mai-transcribe-2.5.json")
+        answers: ClassVar[list] = []
+        status: ClassVar[int] = 200
+        error: ClassVar[Exception | None] = None
+        requests: ClassVar[list] = []  # the urllib requests, in order
+        timeouts: ClassVar[list] = []
+        pauses: ClassVar[list] = []
+
+        @classmethod
+        def sent(cls) -> list[dict]:
+            return [json.loads(request.data) for request in cls.requests]
+
+        @classmethod
+        def open(cls, request, timeout=None):
+            cls.requests.append(request)
+            cls.timeouts.append(timeout)
+            if cls.error:
+                raise cls.error
+            answer = cls.answers[len(cls.requests) - 1] if cls.answers else cls.answer
+            if isinstance(answer, Exception):
+                raise answer
+            body = io.BytesIO(json.dumps(answer).encode())
+            if cls.status >= 400:
+                raise HTTPError(request.full_url, cls.status, "error", Message(), body)
+            return body
+
+    Fake.answer = load("mai-transcribe-2.5.json")
+    Fake.answers = []
+    Fake.status = 200
+    Fake.error = None
+    Fake.requests = []
+    Fake.timeouts = []
+    Fake.pauses = []
+    monkeypatch.setattr(cloud, "urlopen", Fake.open)
+    monkeypatch.setattr(cloud, "sleep", Fake.pauses.append)
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    return Fake
+
+
+@pytest.fixture
+def ffmpeg(monkeypatch, has_ffmpeg):
+    """Fake the ffmpeg call: it records the command and writes the file named last.
+
+    With `seconds` set that file is as long as the MP3 of such a recording: frames of 288 bytes
+    and 36 ms, two more than the audio fills (seen with ffmpeg 9.0.2). Each holds its number.
+    """
+
+    class Fake:
+        commands: ClassVar[list[list[str]]] = []
+        returncode: ClassVar[int] = 0
+        seconds: ClassVar[float | None] = None
+
+        @classmethod
+        def written(cls) -> bytes:
+            if cls.seconds is None:
+                return MP3
+            frames = math.ceil(round(cls.seconds / 0.036, 6)) + 2
+            return b"".join(n.to_bytes(4).ljust(288, b"-") for n in range(frames))
+
+        @classmethod
+        def run(cls, command, **kwargs):
+            cls.commands.append(command)
+            if cls.returncode == 0:
+                Path(command[-1]).write_bytes(cls.written())
+            return subprocess.CompletedProcess(
+                command, cls.returncode, b"", b"noise\nsource.m4a: Invalid data found\n"
+            )
+
+    Fake.commands = []
+    Fake.returncode = 0
+    Fake.seconds = None
+    monkeypatch.setattr(cloud, "run_ffmpeg", Fake.run)
+    return Fake
+
+
+MP3 = b"ID3 not really audio"

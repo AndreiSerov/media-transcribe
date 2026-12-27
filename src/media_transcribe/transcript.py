@@ -1,4 +1,4 @@
-"""The Transcript value that Whisper produces, the Library stores and an Export writes."""
+"""The Transcript value that a Run produces, the Library stores and an Export writes."""
 
 from dataclasses import dataclass
 

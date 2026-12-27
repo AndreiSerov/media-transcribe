@@ -53,14 +53,19 @@ class Library:
             raise UserError(f"Can't open the Library at {path} ({ENV_VAR}): {error}") from error
 
     @contextmanager
-    def run_lock(self, on_wait: Callable[[], None]) -> Iterator[None]:
-        """Hold the machine-wide Run lock; wait for it.
+    def run_lock(self, on_wait: Callable[[], None], *, cloud: bool = False) -> Iterator[None]:
+        """Hold a machine-wide Run lock; wait for it.
+
+        Cloud Runs take their own, so they queue among themselves and not behind Whisper.
 
         `flock` on a file next to the database: the OS frees it when the process dies.
         The file is never deleted and its content is unused. `on_wait` is called once,
         only when another process holds the lock.
         """
-        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        # The Whisper lock keeps its name, so an older version running alongside still queues.
+        # The cloud one doesn't end in ".lock", so it is no Library's Whisper lock.
+        suffix = "lock.cloud" if cloud else "lock"
+        lock_path = self.path.with_name(f"{self.path.name}.{suffix}")
         try:
             handle = lock_path.open("a")
         except OSError as error:
@@ -99,10 +104,18 @@ class Library:
         """The Transcript of this Source key from this model, or the newest when none is named."""
         if model is not None:
             return self.find(key, model=model, language=None)
+        return self.find_newest(key, prefix="", language=None)
+
+    def find_newest(self, key: str, *, prefix: str, language: str | None) -> Stored | None:
+        """The newest Transcript of this Source key whose model starts with prefix.
+
+        With a language, the newest one in that language.
+        """
         row = self._db.execute(
             f"select {_COLUMNS} from transcripts where source_key = ? "
+            "and substr(model, 1, length(?)) = ? and language = coalesce(?, language) "
             "order by created_at desc, id desc limit 1",
-            (key,),
+            (key, prefix, prefix, language),
         ).fetchone()
         return None if row is None else self._load(row)
 

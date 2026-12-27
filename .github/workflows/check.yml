@@ -7,13 +7,25 @@ on:
 
 jobs:
   check:
-    runs-on: macos-latest
+    strategy:
+      # Each system takes its own path through the platform markers, so see both results.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    # A lock regression would leave a test waiting for ever.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # scripts/check needs rg, which not every runner image has.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - if: runner.os == 'macOS'
+        run: brew install ripgrep
       - run: scripts/sync-skills
       - run: scripts/doctor
       - run: scripts/check

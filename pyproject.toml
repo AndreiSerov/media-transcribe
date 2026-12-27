@@ -1,13 +1,13 @@
 [project]
 name = "media-transcribe"
 version = "0.1.0"
-description = "Transcribe audio from Boosty, YouTube, podcasts and local files on Apple Silicon"
+description = "Transcribe audio from Boosty, YouTube, podcasts and local files, on Apple Silicon or through OpenRouter"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "huggingface-hub>=2.4.0",
+    "huggingface-hub>=2.4.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mcp>=2.3.0",
-    "mlx-whisper>=0.4.3",
+    "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "yt-dlp[default]>=2026.10.26",
 ]
 
@@ -18,8 +18,11 @@ media-transcribe-mcp = "media_transcribe.mcp_server:main"
 [dependency-groups]
 dev = [
     "import-linter>=2.17",
+    "packaging>=24",
     "pytest>=8",
     "ruff>=0.8",
+    # The faked Whisper bar is a real tqdm, which only the Apple Silicon libraries bring along.
+    "tqdm>=4",
 ]
 
 [build-system]
@@ -45,7 +48,7 @@ type = "layers"
 layers = [
     "media_transcribe.cli | media_transcribe.mcp_server | media_transcribe.child",
     "media_transcribe.pipeline",
-    "media_transcribe.sources | media_transcribe.transcribe | media_transcribe.library | media_transcribe.export",
+    "media_transcribe.sources | media_transcribe.transcribe | media_transcribe.cloud | media_transcribe.library | media_transcribe.export",
     "media_transcribe.transcript | media_transcribe.errors",
 ]
 
@@ -58,6 +61,7 @@ source_modules = [
     "media_transcribe.mcp_server",
     "media_transcribe.child",
     "media_transcribe.transcribe",
+    "media_transcribe.cloud",
     "media_transcribe.library",
     "media_transcribe.export",
 ]
@@ -72,6 +76,7 @@ source_modules = [
     "media_transcribe.pipeline",
     "media_transcribe.mcp_server",
     "media_transcribe.sources",
+    "media_transcribe.cloud",
     "media_transcribe.library",
     "media_transcribe.export",
 ]
@@ -87,6 +92,7 @@ source_modules = [
     "media_transcribe.mcp_server",
     "media_transcribe.child",
     "media_transcribe.sources",
+    "media_transcribe.cloud",
     "media_transcribe.library",
     "media_transcribe.export",
 ]
@@ -101,6 +107,7 @@ source_modules = [
     "media_transcribe.pipeline",
     "media_transcribe.sources",
     "media_transcribe.transcribe",
+    "media_transcribe.cloud",
     "media_transcribe.library",
     "media_transcribe.export",
     "media_transcribe.transcript",
@@ -118,9 +125,28 @@ source_modules = [
     "media_transcribe.mcp_server",
     "media_transcribe.sources",
     "media_transcribe.transcribe",
+    "media_transcribe.cloud",
     "media_transcribe.export",
     "media_transcribe.transcript",
     "media_transcribe.errors",
 ]
 forbidden_modules = ["sqlite3"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only cloud talks HTTP"
+type = "forbidden"
+source_modules = [
+    "media_transcribe.cli",
+    "media_transcribe.pipeline",
+    "media_transcribe.mcp_server",
+    "media_transcribe.child",
+    "media_transcribe.sources",
+    "media_transcribe.transcribe",
+    "media_transcribe.library",
+    "media_transcribe.export",
+    "media_transcribe.transcript",
+    "media_transcribe.errors",
+]
+forbidden_modules = ["urllib", "http"]
 allow_indirect_imports = true
