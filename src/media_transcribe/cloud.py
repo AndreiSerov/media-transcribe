@@ -11,6 +11,7 @@ import re
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from http.client import HTTPException
 from pathlib import Path
 from subprocess import run as run_ffmpeg  # tests replace this name
@@ -27,6 +28,16 @@ PREFIX = "openrouter"
 DEFAULT_MODEL = "microsoft/mai-transcribe-2.5"
 # Longer than the 60 seconds OpenRouter gives a provider, so its own error arrives.
 TIMEOUT_SECONDS = 180
+CHUNK_SECONDS = 900
+OVERLAP_SECONDS = 10
+# Every frame of the MP3 has the same size and length, so a length needs no measuring and a cut
+# is off by half a frame at most.
+FRAME_BYTES = 288
+FRAME_SECONDS = 0.036
+# The encoder ends two or three frames after the audio, which is not worth another Chunk.
+PADDING_SECONDS = 0.15
+# How far apart two Chunks may put one word.
+SAME_WORD_SECONDS = 0.7
 PAUSE_SECONDS = 1.0
 SEGMENT_SECONDS = 15.0
 # The most of OpenRouter's own message that an error shows.
@@ -106,9 +117,9 @@ def answer(audio: Path, *, model: str, language: str | None) -> dict:
     """What OpenRouter says about audio, sent as one request; fixtures are recorded from it."""
     key = require_key()
     with tempfile.TemporaryDirectory() as folder:
-        chunk = Path(folder) / "chunk.mp3"
-        _to_mp3(audio, chunk)
-        return _request(chunk, model, language, key)
+        recording = Path(folder) / "recording.mp3"
+        _to_mp3(audio, recording)
+        return _request(recording.read_bytes(), model, language, key)
 
 
 def run(
@@ -119,17 +130,160 @@ def run(
     progress: Callable[[float], None] | None = None,
 ) -> Result:
     """Transcribe audio with a Cloud model, under its full name. Nothing is kept on disk."""
-    said = answer(audio, model=model, language=language)
-    cost = _cost(said)
-    try:
-        words = _words(said, model)
-    except CloudError as error:
-        error.paid, error.cost = True, cost
-        raise
-    detected = language or str(said.get("language") or "unknown").lower()
-    if progress is not None:
-        progress(1.0)
-    return Result(Transcript(segments(words), detected, model), cost)
+    key = require_key()
+    chunks: list[tuple[float, list[Word]]] = []
+    languages: list[str | None] = []
+    costs: list[float | None] = []
+    with tempfile.TemporaryDirectory() as folder:
+        recording = Path(folder) / "recording.mp3"
+        _to_mp3(audio, recording)
+        starts = _starts(recording.stat().st_size)
+        try:
+            for start in starts:
+                chunk = _cut(recording, start, last=start == starts[-1])
+                said = _request(chunk, model, language, key)
+                costs.append(_cost(said))
+                chunks.append((start, _words(said, model)))
+                languages.append(str(said.get("language") or "").lower() or None)
+                if progress is not None:
+                    progress(len(chunks) / len(starts))
+        except CloudError as error:
+            if error.paid:
+                costs.append(error.cost)
+            error.paid, error.cost = bool(costs), _total(costs)
+            raise
+    main = language or _main_language(languages, [words for _, words in chunks])
+    return Result(Transcript(segments(join(chunks)), main, model), _total(costs))
+
+
+def _starts(size: int) -> list[int]:
+    """The seconds at which the Chunks of an MP3 of size bytes start.
+
+    Each starts an overlap before the previous one ends, so none holds only the overlap.
+    """
+    seconds = size / FRAME_BYTES * FRAME_SECONDS
+    starts = [0]
+    while starts[-1] + CHUNK_SECONDS + PADDING_SECONDS < seconds:
+        starts.append(starts[-1] + CHUNK_SECONDS - OVERLAP_SECONDS)
+    return starts
+
+
+def _cut(recording: Path, start: int, *, last: bool) -> bytes:
+    """The Chunk of the MP3 that starts at start seconds; the last one runs to the end."""
+    with recording.open("rb") as file:
+        file.seek(round(start / FRAME_SECONDS) * FRAME_BYTES)
+        return file.read(-1 if last else round(CHUNK_SECONDS / FRAME_SECONDS) * FRAME_BYTES)
+
+
+def _total(costs: Sequence[float | None]) -> float | None:
+    """The sum, or None when an answer did not say its cost: a part would pass for the whole."""
+    known = [cost for cost in costs if cost is not None]
+    return math.fsum(known) if known and len(known) == len(costs) else None
+
+
+def _main_language(languages: Sequence[str | None], chunks: Sequence[Sequence[Word]]) -> str:
+    """The language with the most speech, by the time its Chunks' words take."""
+    spoken: dict[str, float] = {}
+    for language, words in zip(languages, chunks, strict=True):
+        if language:
+            time = sum(max(0.0, word.end - word.start) for word in words)
+            spoken[language] = spoken.get(language, 0.0) + time
+    return max(spoken, key=lambda language: spoken[language], default="unknown")
+
+
+def join(chunks: Sequence[tuple[float, Sequence[Word]]]) -> list[Word]:
+    """The words of one recording from (start, words) of its Chunks, words in the Chunk's time.
+
+    Each Seam goes to a word both Chunks heard: one in a run of two or more if there is any,
+    then the one nearest the middle of the overlap. Without such a word it is the middle.
+    """
+    joined: list[Word] = []
+    for start, words in chunks:
+        later = _in_order([Word(w.start + start, w.end + start, w.text) for w in words])
+        if joined:
+            keep, skip = _seam(joined, later, start)
+            joined = _in_order(joined[:keep] + later[skip:])
+        else:
+            joined = later
+    return joined
+
+
+def _in_order(words: Sequence[Word]) -> list[Word]:
+    """The same words with times that never go backwards, from one word to the next too."""
+    ordered: list[Word] = []
+    for word in words:
+        start = word.start
+        if ordered:
+            last = ordered[-1]
+            start = max(start, last.start)
+            ordered[-1] = last._replace(end=min(last.end, start))
+        ordered.append(Word(start, max(start, word.end), word.text))
+    return ordered
+
+
+def _seam(before: Sequence[Word], after: Sequence[Word], start: float) -> tuple[int, int]:
+    """How many words to keep of `before`, and to skip of `after`, whose Chunk begins at start."""
+    middle = start + OVERLAP_SECONDS / 2
+    shared = _shared(before, after, start)
+    if shared:
+        _, _, keep, skip = min(
+            (not in_run, abs(before[i].start - middle), i, j) for i, j, in_run in shared
+        )
+        return keep, skip
+    keep = sum(word.start < middle for word in before)
+    # A word across the middle may start on either side of it, so it is taken only once.
+    skip = sum(word.end <= middle for word in after)
+    if keep and skip < len(after):
+        last, first = before[keep - 1], after[skip]
+        if (
+            first.start - last.start <= SAME_WORD_SECONDS
+            and (first.start + first.end) / 2 < last.end
+        ):
+            skip += 1
+    return keep, skip
+
+
+def _shared(
+    before: Sequence[Word], after: Sequence[Word], start: float
+) -> list[tuple[int, int, bool]]:
+    """The words both Chunks heard in their overlap: index in each, and whether in a run.
+
+    Each word is paired with the equal one nearest in time, and only if that holds both ways,
+    so repeats ("да-да-да") pair up right. SequenceMatcher then finds the pairs in one order.
+    """
+    # A little wider than the overlap, because a model's times may be slightly off.
+    low, high = start - SAME_WORD_SECONDS, start + OVERLAP_SECONDS + SAME_WORD_SECONDS
+    ours, theirs = (
+        [(i, _plain(w.text), w.start) for i, w in enumerate(words) if low <= w.start <= high]
+        for words in (before, after)
+    )
+    # A dash on its own is no word, so it neither matches nor breaks a run.
+    ours, theirs = ([w for w in words if w[1]] for words in (ours, theirs))
+
+    def nearest(word: tuple[int, str, float], others: list[tuple[int, str, float]]) -> int | None:
+        gaps = [(round(abs(time - word[2]), 3), i) for i, text, time in others if text == word[1]]
+        gap, index = min(gaps, default=(math.inf, None))
+        return index if gap <= SAME_WORD_SECONDS else None
+
+    pairs = {word[0]: nearest(word, theirs) for word in ours}
+    partners = {word[0]: nearest(word, ours) for word in theirs}
+    # A paired word gets one name in both sequences, any other a name the other lacks.
+    blocks = SequenceMatcher(
+        None,
+        [i if j is not None and partners[j] == i else -1 for i, j in pairs.items()],
+        [i if i is not None and pairs[i] == j else -2 for j, i in partners.items()],
+        autojunk=False,
+    ).get_matching_blocks()
+    return [
+        (ours[block.a + n][0], theirs[block.b + n][0], block.size > 1)
+        for block in blocks
+        for n in range(block.size)
+    ]
+
+
+def _plain(text: str) -> str:
+    """A word without what two answers may write differently."""
+    return re.sub(r"[\W_]", "", text.lower().replace("ё", "е"))
 
 
 def segments(words: Sequence[Word]) -> tuple[Segment, ...]:
@@ -164,11 +318,16 @@ def _unspaced(before: str, after: str) -> bool:
 
 
 def _to_mp3(audio: Path, target: Path) -> None:
-    """Mono MP3 at 16 kHz and 64 kbit/s, which is all speech needs and keeps requests small."""
+    """Mono MP3 at 16 kHz and 64 kbit/s, which is all speech needs and keeps requests small.
+
+    Its frames stand alone (no bit reservoir, no header before them), so any run of them is
+    an MP3 too, and cutting them needs no seeking in the Media, which some formats do badly.
+    """
     command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio)]
     # No tags or chapters: they can hold names and places, which the request needn't carry.
     command += ["-vn", "-map_metadata", "-1", "-map_chapters", "-1"]
-    command += ["-ac", "1", "-ar", "16000", "-b:a", "64k", str(target)]
+    command += ["-ac", "1", "-ar", "16000", "-b:a", "64k"]
+    command += ["-reservoir", "0", "-write_xing", "0", "-id3v2_version", "0", str(target)]
     done = run_ffmpeg(command, check=False, capture_output=True)
     if done.returncode != 0:
         lines = done.stderr.decode(errors="replace").strip().splitlines()
@@ -176,9 +335,9 @@ def _to_mp3(audio: Path, target: Path) -> None:
         raise CloudError(f"ffmpeg couldn't read the audio of {audio.name}: {why}")
 
 
-def _request(chunk: Path, model: str, language: str | None, key: str) -> dict:
+def _request(chunk: bytes, model: str, language: str | None, key: str) -> dict:
     """Send one request to OpenRouter and return its answer. The only place that sends."""
-    audio = base64.b64encode(chunk.read_bytes()).decode()
+    audio = base64.b64encode(chunk).decode()
     payload = {
         "model": model.removeprefix(f"{PREFIX}/"),
         "input_audio": {"data": audio, "format": "mp3"},

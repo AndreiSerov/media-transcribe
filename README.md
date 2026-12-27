@@ -42,7 +42,7 @@ A Run then writes an Export, flat in the `-o` folder:
 
 Downloaded media goes to `<library name>-media/` next to the Library (`library-media/` for `library.db`) and is deleted when the Run succeeds; a failed Run keeps it so a rerun resumes. Local files are used in place and never touched.
 
-A progress bar on stderr follows the download, then the transcription (Whisper by the share of the audio done; a Cloud model only at the end). A reused Transcript shows no bar. The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
+A progress bar on stderr follows the download, then the transcription (Whisper by the share of the audio done; a Cloud model by the share of 15-minute Chunks done). A reused Transcript shows no bar. The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
 
 ### Cloud models
 
@@ -57,7 +57,7 @@ uv run media-transcribe ~/Downloads/call.m4a -m openrouter/x-ai/grok-stt-2.0
 - **Key:** read only from the `OPENROUTER_API_KEY` environment variable. The program doesn't load `.env`; `uv run --env-file .env media-transcribe ...` does. A stored Transcript is returned without a key or a request.
 - **Cost:** OpenRouter charges your credit, about $0.10 per hour of audio for the default model (other models differ). Each Run prints what it cost on stderr.
 - **Models:** the model must return word times. One that doesn't, such as `mistralai/voxtral-mini-transcribe-3-1`, gives an error after the request has been paid for.
-- **Length:** the recording goes in one request for now. Up to about 15 minutes is the supported length.
+- **Length:** any. A recording longer than 15 minutes is cut into Chunks of 15 minutes that overlap by 10 seconds. They are sent one after another and joined into one text. Without `-l` each Chunk detects its own language, and the Transcript records the one with the most speech.
 
 The Transcript is stored under the full name, so `export -m` and `list` show it. The MCP tool takes local models only.
 

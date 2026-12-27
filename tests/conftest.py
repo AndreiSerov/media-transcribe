@@ -1,6 +1,7 @@
 import copy
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -124,10 +125,12 @@ def openrouter(monkeypatch):
     """Fake the HTTP call to OpenRouter, with a key set.
 
     It answers `answer` (a recorded response by default), or `status` with an error body.
+    `answers`, when set, holds one answer (or an exception to raise) for each request in order.
     """
 
     class Fake:
         answer: ClassVar[dict] = load("mai-transcribe-2.5.json")
+        answers: ClassVar[list] = []
         status: ClassVar[int] = 200
         error: ClassVar[Exception | None] = None
         requests: ClassVar[list] = []  # the urllib requests, in order
@@ -143,12 +146,16 @@ def openrouter(monkeypatch):
             cls.timeouts.append(timeout)
             if cls.error:
                 raise cls.error
-            body = io.BytesIO(json.dumps(cls.answer).encode())
+            answer = cls.answers[len(cls.requests) - 1] if cls.answers else cls.answer
+            if isinstance(answer, Exception):
+                raise answer
+            body = io.BytesIO(json.dumps(answer).encode())
             if cls.status >= 400:
                 raise HTTPError(request.full_url, cls.status, "error", Message(), body)
             return body
 
     Fake.answer = load("mai-transcribe-2.5.json")
+    Fake.answers = []
     Fake.status = 200
     Fake.error = None
     Fake.requests = []
@@ -160,23 +167,36 @@ def openrouter(monkeypatch):
 
 @pytest.fixture
 def ffmpeg(monkeypatch, has_ffmpeg):
-    """Fake the ffmpeg call: it records the command and writes the file named last."""
+    """Fake the ffmpeg call: it records the command and writes the file named last.
+
+    With `seconds` set that file is as long as the MP3 of such a recording: frames of 288 bytes
+    and 36 ms, two more than the audio fills (seen with ffmpeg 9.0.2). Each holds its number.
+    """
 
     class Fake:
         commands: ClassVar[list[list[str]]] = []
         returncode: ClassVar[int] = 0
+        seconds: ClassVar[float | None] = None
+
+        @classmethod
+        def written(cls) -> bytes:
+            if cls.seconds is None:
+                return MP3
+            frames = math.ceil(round(cls.seconds / 0.036, 6)) + 2
+            return b"".join(n.to_bytes(4).ljust(288, b"-") for n in range(frames))
 
         @classmethod
         def run(cls, command, **kwargs):
             cls.commands.append(command)
             if cls.returncode == 0:
-                Path(command[-1]).write_bytes(MP3)
+                Path(command[-1]).write_bytes(cls.written())
             return subprocess.CompletedProcess(
                 command, cls.returncode, b"", b"noise\nsource.m4a: Invalid data found\n"
             )
 
     Fake.commands = []
     Fake.returncode = 0
+    Fake.seconds = None
     monkeypatch.setattr(cloud, "run_ffmpeg", Fake.run)
     return Fake
 
