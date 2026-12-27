@@ -46,6 +46,7 @@ def alive(pid):
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="alive() sees a zombie only through /proc")
 def test_a_killed_process_that_nobody_has_reaped_yet_is_not_alive():
     process = subprocess.Popen(["sleep", "30"])
     try:
