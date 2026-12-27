@@ -268,14 +268,16 @@ def _run_cloud(
         result = cloud.run(audio, model=model, language=language, progress=progress, say=say)
     except cloud.CloudError as error:
         if error.paid:
-            say(_cost_line(error.cost))
+            say(_cost_line(error.cost, error.short))
         raise
-    say(_cost_line(result.cost))
+    say(_cost_line(result.cost, result.short))
     return result.transcript
 
 
-def _cost_line(cost: float | None) -> str:
-    return "Cost: unknown" if cost is None else f"Cost: ${cost:.4f}"
+def _cost_line(cost: float | None, short: bool) -> str:
+    if cost is None:
+        return "Cost: unknown"
+    return f"Cost: {'at least ' if short else ''}${cost:.4f}"
 
 
 class Outcome(Enum):

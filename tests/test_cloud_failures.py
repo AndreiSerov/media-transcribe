@@ -232,7 +232,9 @@ def test_a_paid_try_is_counted_when_the_last_one_cost_nothing(openrouter, ffmpeg
     assert "Cost: $0.0100\n" in err
 
 
-@pytest.mark.parametrize("failure", [lambda: TimeoutError("timed out"), lambda: refusal(429)])
+@pytest.mark.parametrize(
+    "failure", [lambda: URLError(TimeoutError("timed out")), lambda: refusal(429)]
+)
 def test_a_try_that_named_no_cost_leaves_the_total_known(openrouter, ffmpeg, run, failure):
     openrouter.answers = [failure(), {**ANSWER, "usage": {"cost": 0.02}}]
     assert "Cost: $0.0200\n" in run()[1]
@@ -281,3 +283,41 @@ def test_the_bar_is_ended_before_a_line_about_a_retry_or_the_cost(openrouter, ff
     openrouter.answers = [ANSWER, refusal(402)]
     _, err = run()
     assert any(line.startswith("Cost: $") for line in err.splitlines())
+
+
+def test_media_without_any_audio_samples_is_an_error_before_anything_is_sent(
+    openrouter, ffmpeg, run, monkeypatch
+):
+    # ffmpeg exits 0 and writes an empty MP3 for such Media.
+    monkeypatch.setattr(ffmpeg, "written", classmethod(lambda cls: b""))
+    code, err = run()
+    assert code == 1
+    assert "call.mp3 has no audio to transcribe" in err
+    assert openrouter.requests == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda: TimeoutError("timed out"),
+        lambda: RemoteDisconnected("closed"),
+        lambda: ConnectionResetError("reset"),
+        lambda: IncompleteRead(b"{"),
+    ],
+)
+def test_a_try_lost_after_it_was_sent_may_have_cost_more_than_the_total(
+    openrouter, ffmpeg, run, failure
+):
+    openrouter.answers = [failure(), {**ANSWER, "usage": {"cost": 0.02}}]
+    assert "Cost: at least $0.0200\n" in run()[1]
+
+
+def test_a_run_that_fails_on_timeouts_after_paying_says_at_least(openrouter, ffmpeg, run):
+    ffmpeg.seconds = 1000
+    openrouter.answers = [
+        {**ANSWER, "usage": {"cost": 0.2}},
+        *[TimeoutError("timed out") for _ in range(4)],
+    ]
+    code, err = run()
+    assert code == 1
+    assert "Cost: at least $0.2000\n" in err

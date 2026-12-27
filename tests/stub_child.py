@@ -6,6 +6,8 @@ exit code 3, no result. wait: record the pids of itself and a grandchild in `out
 for the result like a long Run, with the real stdin watcher. slow: append its pid to `out`/starts,
 then return the result once `out`/release exists. ignore: as wait, but ignores
 SIGTERM and SIGHUP. key: report the argv and, reversed, the OpenRouter key from the environment.
+record: keep a recording in a temporary folder, as a Cloud Run does, write its path to
+`out`/recording and wait to be killed.
 keycrash, keyerror: leak that key into the log of a crash, or into an error result.
 """
 
@@ -13,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -66,6 +69,12 @@ elif mode == "crash":
     for number in range(25):
         print(f"log line {number}", file=sys.stderr)
     sys.exit(3)
+elif mode == "record":
+    with tempfile.TemporaryDirectory() as folder:
+        recording = Path(folder) / "recording.mp3"
+        recording.write_bytes(b"private")
+        (Path(options["out"]) / "recording").write_text(str(recording))
+        time.sleep(300)
 elif mode == "leftover":
     subprocess.Popen(["sleep", "8"])
     say(ok=True, path="/exports/done.txt")

@@ -18,6 +18,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 
 import anyio
@@ -271,6 +272,14 @@ def _mask_key(text: str) -> str:
 
 
 async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
+    # The child is killed, not asked to end, so it can't clear its temporary files, which hold
+    # the recording: it gets a folder that goes once it is dead. The short name keeps room for
+    # a Unix socket path inside.
+    with tempfile.TemporaryDirectory(prefix="mt-", ignore_cleanup_errors=True) as tmp:
+        return await _child_result(options, tmp, publish)
+
+
+async def _child_result(options: dict, tmp: str, publish: Callable[[dict], None]) -> str:
     result: dict | None = None
     tail: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES)
     try:
@@ -280,6 +289,7 @@ async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
+            env={**os.environ, "TMPDIR": tmp},
         )
     except OSError as error:
         raise ToolError(f"Could not start the Run: {error.strerror or error}") from error
@@ -301,7 +311,7 @@ async def _run_child(options: dict, publish: Callable[[dict], None]) -> str:
     async def read_stderr() -> None:
         # A cap can cut through a key and leave a piece that no longer matches. Keeping one
         # key's length more, then masking and cutting again, drops that piece.
-        keep = _PARTIAL_LINE_BYTES + len(os.environ.get(cloud.KEY_VARIABLE, "").encode())
+        keep = _PARTIAL_LINE_BYTES + len(os.fsencode(os.environ.get(cloud.KEY_VARIABLE, "")))
         async for line in _lines(process.stderr, keep=keep):
             # Cut by bytes, as the cap above does: a cut by characters would spare the piece.
             masked = _mask_key(line).encode()

@@ -778,3 +778,27 @@ def test_the_advice_follows_the_kind_of_error_and_not_its_wording():
     result = call("transcribe", {"source": "mentions"})
     assert result.is_error
     assert "Ask the user" not in result.content[0].text
+
+
+def test_a_key_with_a_byte_that_is_not_utf_8_does_not_fail_a_local_run(monkeypatch):
+    # As os.environ gives it for the byte 0xff.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-\udcff")
+    result = call("transcribe", {"source": "ok"})
+    assert not result.is_error, result.content[0].text
+
+
+def test_a_cancelled_run_leaves_no_copy_of_the_recording_in_the_temporary_folder(tmp_path):
+    note = tmp_path / "recording"
+    paths = []
+
+    async def go():
+        async with Client(mcp_server.server) as client, anyio.create_task_group() as tg:
+            arguments = {"source": "record", "out": str(tmp_path)}
+            tg.start_soon(client.call_tool, "transcribe", arguments)
+            await anyio.to_thread.run_sync(wait_until, lambda: note.exists() and note.read_text())
+            paths.append(Path(note.read_text()))
+            assert paths[0].exists()
+            tg.cancel_scope.cancel()
+
+    anyio.run(go)
+    assert wait_until(lambda: not paths[0].parent.exists())

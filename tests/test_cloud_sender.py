@@ -1,5 +1,7 @@
 """The real HTTP sender of the cloud module, against servers on this machine."""
 
+import select
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,11 +77,26 @@ def test_a_redirect_is_an_error_and_nothing_follows_it(
     assert pipeline.list_transcripts() == []
 
 
-def trickle(opening):
-    """A handler that sends `opening` and then a byte every 50 ms, for at most 10 seconds."""
+def closed(connection):
+    """Whether the client has closed its end of a server's connection."""
+    try:
+        readable = select.select([connection], [], [], 0)[0]
+        return bool(readable) and connection.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):  # reset, or closed by the server after it saw the client go
+        return True
+
+
+def trickle(opening, still_open):
+    """A handler that sends `opening` and then a byte every 50 ms, for at most 10 seconds.
+
+    `still_open` gets, for each request, how many earlier ones the client still holds open.
+    """
+    connections = []
 
     def handle(request):
         request.close_connection = True
+        still_open.append(sum(not closed(connection) for connection in connections))
+        connections.append(request.connection)
         try:
             request.wfile.write(opening)
             for _ in range(200):
@@ -107,7 +124,8 @@ def test_a_trickling_server_holds_a_request_only_up_to_the_limit(
 ):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setattr(cloud, "urlopen", REAL_URLOPEN)
-    monkeypatch.setattr(cloud, "URL", serve(trickle(opening)))
+    still_open = []
+    monkeypatch.setattr(cloud, "URL", serve(trickle(opening, still_open)))
     monkeypatch.setattr(cloud, "REQUEST_SECONDS", 0.3)
     audio = tmp_path / "call.mp3"
     audio.write_bytes(b"x")
@@ -130,6 +148,27 @@ def test_a_trickling_server_holds_a_request_only_up_to_the_limit(
     (message,) = failed
     assert "gave up after 3 retries" in message
     assert openrouter.pauses == [2, 4, 8]
+    assert still_open == [0, 0, 0, 0]
+
+
+def test_a_tls_handshake_that_never_ends_is_closed_at_the_limit(
+    openrouter, ffmpeg, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(cloud, "urlopen", REAL_URLOPEN)
+    monkeypatch.setattr(cloud, "REQUEST_SECONDS", 0.3)
+    monkeypatch.setattr(cloud, "RETRY_PAUSES", ())
+    audio = tmp_path / "call.mp3"
+    audio.write_bytes(b"x")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        monkeypatch.setattr(cloud, "URL", f"https://127.0.0.1:{server.getsockname()[1]}/")
+        with pytest.raises(cloud.CloudError, match="within 0.3 seconds"):
+            cloud.run(audio, model="openrouter/a/b", language=None)
+        connection, _ = server.accept()
+        with connection:
+            connection.settimeout(3)
+            while connection.recv(4096):  # the client's hello, then the end
+                pass
 
 
 def test_the_limit_leaves_a_slow_uplink_time_for_a_chunk():

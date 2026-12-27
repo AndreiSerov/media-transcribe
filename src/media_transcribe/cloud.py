@@ -8,24 +8,32 @@ import json
 import math
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC
 from difflib import SequenceMatcher
 from email.message import Message
 from email.utils import parsedate_to_datetime
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from subprocess import run as run_ffmpeg  # tests replace this name
 from time import sleep  # tests replace this name
 from time import time as now  # tests replace this name
-from typing import NamedTuple, TypeVar
-from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from typing import Any, NamedTuple, TypeVar
+from urllib.error import HTTPError, URLError
+from urllib.request import (
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    Request,
+    build_opener,
+)
 
 from media_transcribe.errors import UserError
 from media_transcribe.transcript import Segment, Transcript
@@ -114,7 +122,74 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-urlopen = build_opener(_NoRedirect).open  # tests replace this name
+class _Connections:
+    """The sockets of one request, so that another thread can close them under it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self._cut = False
+
+    def watch(self, connected: socket.socket) -> None:
+        with self._lock:
+            # A duplicate stays usable after TLS has taken the socket over.
+            self._sockets.append(connected.dup())
+            if self._cut:
+                self._shut_down()
+
+    def cut(self) -> None:
+        """End every connection now, also one that is made later; a blocked read returns."""
+        with self._lock:
+            self._cut = True
+            self._shut_down()
+
+    def close(self) -> None:
+        with self._lock:
+            for held in self._sockets:
+                held.close()
+            self._sockets.clear()
+
+    def _shut_down(self) -> None:
+        for held in self._sockets:
+            with suppress(OSError):  # the other side may have ended it already
+                held.shutdown(socket.SHUT_RDWR)
+
+
+class _Watched(Request):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.connections = _Connections()
+
+
+class _Watching:
+    """For urllib's HTTP handlers: each socket of a _Watched request goes to its connections."""
+
+    def do_open(self, http_class: Callable, request: _Watched, **options: Any) -> Any:
+        def connection(*args: Any, **kwargs: Any) -> HTTPConnection:
+            made = http_class(*args, **kwargs)
+            # http.client has no public hook between TCP connect and a proxy tunnel or TLS.
+            create = made._create_connection
+
+            def create_and_watch(*args: Any) -> socket.socket:
+                connected = create(*args)
+                request.connections.watch(connected)
+                return connected
+
+            made._create_connection = create_and_watch
+            return made
+
+        return super().do_open(connection, request, **options)
+
+
+class _HTTP(_Watching, HTTPHandler):
+    pass
+
+
+class _HTTPS(_Watching, HTTPSHandler):
+    pass
+
+
+urlopen = build_opener(_NoRedirect, _HTTP, _HTTPS).open  # tests replace this name
 
 
 class CloudError(UserError):
@@ -125,6 +200,8 @@ class CloudError(UserError):
 
     paid = False
     cost: float | None = None
+    short = False  # whether `cost` may be short of what was charged
+    unanswered = False  # whether the request was sent and no answer said what it cost
     retryable = False  # whether the same request may well succeed a little later
     retry_after: float | None = None  # the seconds OpenRouter asked to wait before that
 
@@ -145,6 +222,7 @@ class Word(NamedTuple):
 class Result:
     transcript: Transcript
     cost: float | None  # in US dollars; None when the answer did not say
+    short: bool = False  # whether a try that may have been paid for is missing from the cost
 
 
 def is_cloud_name(model: str) -> bool:
@@ -186,7 +264,8 @@ def answer(audio: Path, *, model: str, language: str | None) -> dict:
     with tempfile.TemporaryDirectory() as folder:
         recording = Path(folder) / "recording.mp3"
         _to_mp3(audio, recording)
-        return _send(recording.read_bytes(), model, language, key, costs=[], say=_say)
+        data = recording.read_bytes()
+        return _send(data, model, language, key, costs=[], unanswered=[], say=_say)
 
 
 def run(
@@ -205,6 +284,7 @@ def run(
     chunks: list[tuple[float, list[Word]]] = []
     languages: list[str] = []
     costs: list[float | None] = []
+    unanswered: list[CloudError] = []
     with tempfile.TemporaryDirectory() as folder:
         recording = Path(folder) / "recording.mp3"
         _to_mp3(audio, recording)
@@ -212,7 +292,9 @@ def run(
         try:
             for start in starts:
                 chunk = _cut(recording, start, last=start == starts[-1])
-                said = _send(chunk, model, language, key, costs=costs, say=say)
+                said = _send(
+                    chunk, model, language, key, costs=costs, unanswered=unanswered, say=say
+                )
                 costs.append(_cost(said))
                 chunks.append((start, _words(said, model)))
                 languages.append(canonical_language(str(said.get("language") or "")))
@@ -222,10 +304,12 @@ def run(
             if error.paid:
                 costs.append(error.cost)
             error.paid, error.cost = bool(costs), _total(costs)
+            error.short = bool(unanswered)
             raise
     spoken = _main_language(languages, [words for _, words in chunks])
     main = canonical_language(language) if language else spoken
-    return Result(Transcript(segments(join(chunks)), main, model), _total(costs))
+    transcript = Transcript(segments(join(chunks)), main, model)
+    return Result(transcript, _total(costs), short=bool(unanswered))
 
 
 def _starts(size: int) -> list[int]:
@@ -516,6 +600,8 @@ def _to_mp3(audio: Path, target: Path) -> None:
         lines = done.stderr.decode(errors="replace").strip().splitlines()
         why = lines[-1] if lines else f"exit code {done.returncode}"
         raise CloudError(f"ffmpeg couldn't read the audio of {audio.name}: {why}")
+    if not target.stat().st_size:
+        raise CloudError(f"{audio.name} has no audio to transcribe: it holds no sound at all.")
 
 
 def _send(
@@ -525,18 +611,21 @@ def _send(
     key: str,
     *,
     costs: list[float | None],
+    unanswered: list[CloudError],
     say: Callable[[str], None],
 ) -> dict:
     """The answer to one Chunk, retried while the failure may pass.
 
     The cost of a failed try that was paid for goes into `costs`, but that of the last one stays
-    with the error raised.
+    with the error raised. Every try that got no answer goes into `unanswered`.
     """
     retries = 0
     while True:
         try:
             return _request(chunk, model, language, key)
         except CloudError as error:
+            if error.unanswered:
+                unanswered.append(error)
             if not error.retryable:
                 raise
             why = str(error).rstrip(".")
@@ -564,18 +653,22 @@ def _request(chunk: bytes, model: str, language: str | None, key: str) -> dict:
     }
     if language:
         payload["language"] = language
-    request = Request(
+    request = _Watched(
         URL,
         data=json.dumps(payload).encode(),
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         method="POST",
     )
     try:
-        status, headers, received = _within(REQUEST_SECONDS, lambda: _exchange(request))
+        status, headers, received = _within(
+            REQUEST_SECONDS, lambda: _exchange(request), request.connections
+        )
     except (OSError, HTTPException) as error:
         reason = getattr(error, "reason", None) or str(error) or type(error).__name__
         failure = CloudError(f"Can't reach OpenRouter: {_clean(str(reason), key, audio)}")
         failure.retryable = True
+        # urllib wraps what fails while connecting or sending, so the rest was sent whole.
+        failure.unanswered = not isinstance(error, URLError)
         raise failure from None
     if status is not None:
         body = _parsed(received)
@@ -594,7 +687,7 @@ def _request(chunk: bytes, model: str, language: str | None, key: str) -> dict:
     return answer
 
 
-def _exchange(request: Request) -> tuple[int | None, Message | None, bytes]:
+def _exchange(request: _Watched) -> tuple[int | None, Message | None, bytes]:
     """Send request: the status if it is an HTTP error, the headers and the body."""
     try:
         with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
@@ -606,14 +699,17 @@ def _exchange(request: Request) -> tuple[int | None, Message | None, bytes]:
             except (OSError, HTTPException):
                 body = b""  # the status says enough
         return error.code, error.headers, body
+    finally:
+        request.connections.close()
 
 
-def _within(seconds: float, call: Callable[[], _T]) -> _T:
+def _within(seconds: float, call: Callable[[], _T], connections: _Connections) -> _T:
     """What call returns, or a TimeoutError when it takes longer than seconds.
 
     The call gets a thread of its own, because nothing else ends a read that keeps getting
-    bytes: a signal reaches only the main thread. A call that is too slow is left behind, and
-    its daemon thread ends with the process at the latest.
+    bytes: a signal reaches only the main thread. A call that is too slow has its connections
+    shut down, which ends its read. A name lookup or a connect can't be ended that way: such a
+    thread is left behind, and what it connects later is shut down at once.
     """
     returned: list[_T] = []
     raised: list[BaseException] = []
@@ -628,6 +724,7 @@ def _within(seconds: float, call: Callable[[], _T]) -> _T:
     thread.start()
     thread.join(seconds)
     if thread.is_alive():
+        connections.cut()
         raise TimeoutError(f"no whole answer within {seconds:g} seconds")
     if raised:
         raise raised[0]
