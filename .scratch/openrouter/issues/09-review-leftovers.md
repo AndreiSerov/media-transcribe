@@ -18,3 +18,9 @@ From the review of 04 (all confirmed, each pays twice for one recording):
 - [ ] Codes of languages on neither provider's list count as one too (`eu`/`eus`/`baq`, `sq`/`alb`, `bo`/`tib` and about 85 more ISO 639 pairs), because a full name can use a model that knows them. The README sentence about this limit goes.
 - [ ] Other codes in real use: `cmn` counts as `zh`, `jw` as `jv`, `iw` as `he`, `in` as `id`, and a region such as `en-US` is dropped.
 - [ ] A detected language reported by name (`english`) is stored as its code.
+
+From the review of 06:
+
+- [ ] `test_the_cloud_lock_is_no_other_librarys_whisper_lock` has a final assertion that can never fail by itself; drop it.
+
+Known and left alone: two Libraries in one folder that differ only in extension (`library.db`, `library.sqlite`) share their Media folders. It was so before the Cloud Runs, and changing it would rename the documented `library-media/`.

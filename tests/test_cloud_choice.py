@@ -127,7 +127,8 @@ def test_a_waiting_bare_run_returns_the_cloud_transcript_another_run_stored(
             return getattr(self.lib, name)
 
         @contextlib.contextmanager
-        def run_lock(self, on_wait):
+        def run_lock(self, on_wait, *, cloud):
+            assert cloud
             words = (Segment(0.0, 1.0, "Готово"),)
             self.lib.store(
                 key, source=str(audio), title="call", transcript=Transcript(words, "ru", GROK)
