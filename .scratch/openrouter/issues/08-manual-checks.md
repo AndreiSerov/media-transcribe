@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human
 
-- [ ] `uv run --env-file .env media-transcribe 'https://www.youtube.com/watch?v=jNQXAC9IVRw' -m openrouter` prints an Export path and the cost; a second run reuses the Transcript.
+- [x] `uv run --env-file .env media-transcribe 'https://www.youtube.com/watch?v=jNQXAC9IVRw' -m openrouter` prints an Export path and the cost; a second run reuses the Transcript.
 - [ ] A public recording longer than 15 minutes reads correctly for a minute on both sides of each Seam, and the times there match the recording.
 - [ ] A public conversation between two people is checked at a Seam in the same way.
 - [x] The time and cost for the long recording are written down in this ticket.
@@ -27,5 +27,5 @@ Every Seam reads correctly as text. Nobody has listened to one next to its recor
 | Chinese encyclopedia article | 87 s | 2 s | $0.0024 |
 
 - MAI and Whisper put no spaces inside Chinese sentences. Whisper (`openai/whisper-large-v3-turbo`) heard the short article badly, with invented English; MAI heard it well.
-- The first check ran on a local clip, reuse included, not on the YouTube URL: YouTube asks this server to sign in.
+- The first check ran on another YouTube video (40 s, $0.0011, reused the second time). YouTube answers this server unevenly: earlier it asked to sign in, and later some downloads of a playlist failed with HTTP 403.
 - The MCP tool was called with `openrouter` by a test client, not yet by Codex or Claude Code.
