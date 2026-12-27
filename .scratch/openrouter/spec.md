@@ -64,9 +64,9 @@ I add `-m openrouter` to a Run, and its audio is transcribed by a Cloud model th
 
 **Request.** `POST /api/v1/audio/transcriptions` as JSON with base64 `input_audio`, `verbose_json`, word and segment times, and the language when given. No `provider` restriction. The client waits longer than the documented 60 s provider timeout.
 
-**Chunks.** ffmpeg makes mono MP3 at 16 kHz and 64 kbit/s, 15 minutes long, each starting 10 seconds before the previous one ends. They are sent one after another.
+**Chunks.** ffmpeg makes mono MP3 at 16 kHz and 64 kbit/s, 15 minutes long, each starting 10 seconds before the previous one ends. They are sent one after another. Silence before a late audio track and in its gaps is kept, so times are those of the Media.
 
-**Joining.** A pure function over `difflib.SequenceMatcher`. Times of the later Chunk are shifted by its start. In the overlap, equal words (ignoring case, punctuation and `ё`/`е`) whose times differ by at most 0.7 s are candidates; runs of two or more are preferred, then the one nearest the middle, and the Seam goes there. With no candidate the Seam is the middle by time.
+**Joining.** A pure function over `difflib.SequenceMatcher`. Times of the later Chunk are shifted by its start. In the overlap, equal words (ignoring case, punctuation and `ё`/`е`) whose times differ by at most 0.7 s are candidates; runs of two or more are preferred, then the one nearest the middle, and the Seam goes there. With no candidate the Seam is the middle by time, and a word both Chunks heard there under different wording is taken once; but when one Chunk has no words in the overlap, all of the other's are kept. Equal words are paired by the nearest time, or by their order alone when that pairs more and leaves fewer unpaired in between. A word whose time breaks the order goes between its neighbours, which keep theirs.
 
 **Segments.** Built from words, by pauses and sentence ends with an upper length, because MAI and Grok often return five minutes as one segment. Pieces of a word that a model returns separately (Whisper does) are put together first. Words that meet in a script written without spaces (Han, Kana, Thai, Lao, Khmer, Burmese) are joined without one, and 。？！ end a sentence too.
 

@@ -163,3 +163,77 @@ def test_a_segment_may_run_across_a_seam():
     (segment,) = cloud.segments(joined)
     assert segment.text == text(whole)
     assert (segment.start, segment.end) == pytest.approx((893.0, 897.3))
+
+
+def test_one_wrong_time_moves_no_other_word():
+    first = [Word(10, 10.3, "a"), Word(899, 899.2, "wrong"), Word(20, 20.3, "b")]
+    joined = join([*first, Word(800, 800.3, "c")], [Word(920, 920.3, "d")])
+    assert text(joined) == "a wrong b c d"
+    assert [w.start for w in joined if w.text != "wrong"] == [10, 20, 800, 920]
+    assert_in_order(joined)
+
+
+@pytest.mark.parametrize(
+    "starts",
+    [
+        [10, 500, 20],  # too late
+        [500, 10, 20],  # too late, at the start
+        [100, 5, 101],  # too early
+        [100, 101, 5],  # too early, at the end
+        [10, 500, 501, 502, 20, 21, 30],  # several in a row
+        [98, 99, 100, 1, 2, 3, 101],
+        [10, 500, 20, 1, 30],
+    ],
+)
+def test_words_timed_wrongly_go_between_their_neighbours(starts):
+    right = {10, 20, 21, 30} if 10 in starts else {98, 99, 100, 101}
+    joined = join([Word(start, start + 0.3, f"{start}") for start in starts])
+    assert text(joined) == " ".join(map(str, starts))
+    assert [w.start for w in joined if int(w.text) in right] == [s for s in starts if s in right]
+    assert_in_order(joined)
+
+
+def test_all_words_are_kept_where_only_one_chunk_heard_any():
+    words = spoken("a b c d e f g h i", 891.0, spacing=1.0)
+    assert text(join(words, [])) == "a b c d e f g h i"
+    assert text(join([], words)) == "a b c d e f g h i"
+    # The same with speech outside the overlap, and a dash, which is no word.
+    before, after = spoken("before", 880.0), spoken("— after", 899.5, spacing=3.0)
+    assert text(join([*before, *words], after)) == "before a b c d e f g h i — after"
+    assert text(join(before, [*words, *spoken("after", 902.0)])) == "before a b c d e f g h i after"
+
+
+def test_a_word_both_chunks_put_beyond_the_middle_stays_once():
+    late, early = Word(895.05, 895.4, "cat"), Word(894.6, 894.95, "cut")
+    assert text(join([late], [early])) in ("cat", "cut")
+    around = [Word(893.0, 893.3, "x"), late, Word(897.0, 897.3, "y")]
+    others = [Word(893.0, 893.3, "v"), early, Word(897.0, 897.3, "w")]
+    assert text(join(around, others)) in ("x cat w", "x cut w")
+
+
+def test_neighbours_at_the_middle_heard_by_both_are_not_doubled():
+    first = [Word(894.7, 894.95, "p"), Word(895.1, 895.4, "q")]
+    second = [Word(894.6, 894.9, "r"), Word(895.05, 895.4, "s")]
+    assert text(join(first, second)) == "p s"
+
+
+@pytest.mark.parametrize("shift", [-0.25, -0.2, 0.2, 0.25])
+@pytest.mark.parametrize("count", [4, 16, 24])
+def test_repeats_between_other_words_stay_whole_when_the_chunks_disagree(shift, count):
+    whole = spoken(" ".join(["start", *["да"] * count, "end"]), 891.0, spacing=0.3, length=0.2)
+    second = [Word(w.start + shift, w.end + shift, w.text) for w in whole]
+    assert text(join(whole, second)) == text(whole)
+
+
+@pytest.mark.parametrize(("one", "other"), [("की", "का"), ("กิน", "กัน")])
+def test_words_that_differ_in_a_vowel_sign_are_different(one, other):
+    # Taken for the same word, they would be the Seam and hide the real one.
+    first = [Word(894.0, 894.2, "A"), Word(895.0, 895.2, one), Word(897.0, 897.2, "same")]
+    second = [Word(895.0, 895.2, other), Word(896.0, 896.2, "B"), Word(897.0, 897.2, "same")]
+    assert text(join(first, second)) == f"A {one} same"
+
+
+def test_one_letter_written_in_two_ways_is_the_same():
+    first = [Word(893.0, 893.2, "мо\u0439"), Word(894.0, 894.2, "A")]
+    second = [Word(893.0, 893.2, "мо\u0438\u0306"), Word(894.0, 894.2, "B")]
+    assert text(join(first, second)) == "мо\u0438\u0306 B"

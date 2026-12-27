@@ -9,6 +9,7 @@ import math
 import os
 import re
 import tempfile
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -166,7 +167,7 @@ def run(
     """Transcribe audio with a Cloud model, under its full name. Nothing is kept on disk."""
     key = require_key()
     chunks: list[tuple[float, list[Word]]] = []
-    languages: list[str | None] = []
+    languages: list[str] = []
     costs: list[float | None] = []
     with tempfile.TemporaryDirectory() as folder:
         recording = Path(folder) / "recording.mp3"
@@ -178,7 +179,7 @@ def run(
                 said = _request(chunk, model, language, key)
                 costs.append(_cost(said))
                 chunks.append((start, _words(said, model)))
-                languages.append(str(said.get("language") or "").lower() or None)
+                languages.append(canonical_language(str(said.get("language") or "")))
                 if progress is not None:
                     progress(len(chunks) / len(starts))
         except CloudError as error:
@@ -186,7 +187,8 @@ def run(
                 costs.append(error.cost)
             error.paid, error.cost = bool(costs), _total(costs)
             raise
-    main = canonical_language(language or _main_language(languages, [words for _, words in chunks]))
+    spoken = _main_language(languages, [words for _, words in chunks])
+    main = canonical_language(language) if language else spoken
     return Result(Transcript(segments(join(chunks)), main, model), _total(costs))
 
 
@@ -215,7 +217,7 @@ def _total(costs: Sequence[float | None]) -> float | None:
     return math.fsum(known) if known and len(known) == len(costs) else None
 
 
-def _main_language(languages: Sequence[str | None], chunks: Sequence[Sequence[Word]]) -> str:
+def _main_language(languages: Sequence[str], chunks: Sequence[Sequence[Word]]) -> str:
     """The language with the most speech, by the time its Chunks' words take."""
     spoken: dict[str, float] = {}
     for language, words in zip(languages, chunks, strict=True):
@@ -236,23 +238,74 @@ def join(chunks: Sequence[tuple[float, Sequence[Word]]]) -> list[Word]:
         later = _in_order([Word(w.start + start, w.end + start, w.text) for w in words])
         if joined:
             keep, skip = _seam(joined, later, start)
-            joined = _in_order(joined[:keep] + later[skip:])
-        else:
-            joined = later
+            joined, later = joined[:keep], later[skip:]
+        for word in later:
+            _append(joined, word)
     return joined
 
 
+def _append(words: list[Word], word: Word) -> None:
+    """Add a word so that no time goes backwards; the word before it ends by its start."""
+    start = word.start
+    if words:
+        last = words[-1]
+        start = max(start, last.start)
+        words[-1] = last._replace(end=min(last.end, start))
+    words.append(Word(start, max(start, word.end), word.text))
+
+
 def _in_order(words: Sequence[Word]) -> list[Word]:
-    """The same words with times that never go backwards, from one word to the next too."""
+    """The same words with times that never go backwards.
+
+    A word that breaks the order is the wrong one, not the many after it: it goes between its
+    neighbours, which keep their times.
+    """
+    right = _rising([word.start for word in words])
+    limits = []  # for each word, the start of the next right one, itself included
+    limit = math.inf
+    for index in reversed(range(len(words))):
+        limit = words[index].start if index in right else limit
+        limits.append(limit)
+    limits.reverse()
     ordered: list[Word] = []
-    for word in words:
+    for index, word in enumerate(words):
         start = word.start
-        if ordered:
-            last = ordered[-1]
-            start = max(start, last.start)
-            ordered[-1] = last._replace(end=min(last.end, start))
-        ordered.append(Word(start, max(start, word.end), word.text))
+        if index not in right:
+            earliest = ordered[-1].end if ordered else start
+            start = min(max(start, earliest), limits[index])
+        _append(ordered, Word(start, start + max(0.0, word.end - word.start), word.text))
     return ordered
+
+
+def _rising(starts: Sequence[float]) -> set[int]:
+    """The places of the longest run of starts that never falls; of equal ones, the tightest.
+
+    A Fenwick tree over the sorted starts holds the best run that ends at or before each.
+    """
+    ranks = {start: rank for rank, start in enumerate(sorted(set(starts)), 1)}
+    # A run: its length, its first start, and the place of its last word.
+    tree = [(0, -math.inf, -1)] * (len(ranks) + 1)
+    previous: list[int] = []
+    best, best_run = (0, -math.inf), -1
+    for index, start in enumerate(starts):
+        length, first, place = 0, start, -1
+        rank = ranks[start]
+        while rank:
+            length, first, place = max((length, first, place), tree[rank])
+            rank &= rank - 1
+        previous.append(place)
+        run = (length + 1, first, index)
+        rank = ranks[start]
+        while rank < len(tree):
+            tree[rank] = max(tree[rank], run)
+            rank += rank & -rank
+        if (length + 1, first - start) > best:
+            best, best_run = (length + 1, first - start), index
+    places = set()
+    while best_run >= 0:
+        places.add(best_run)
+        best_run = previous[best_run]
+    return places
 
 
 def _seam(before: Sequence[Word], after: Sequence[Word], start: float) -> tuple[int, int]:
@@ -264,9 +317,24 @@ def _seam(before: Sequence[Word], after: Sequence[Word], start: float) -> tuple[
             (not in_run, abs(before[i].start - middle), i, j) for i, j, in_run in shared
         )
         return keep, skip
-    keep = sum(word.start < middle for word in before)
-    # A word across the middle may start on either side of it, so it is taken only once.
-    skip = sum(word.end <= middle for word in after)
+    end = start + OVERLAP_SECONDS
+    if not any(w.start >= start and _plain(w.text) for w in before) or not any(
+        w.start < end and _plain(w.text) for w in after
+    ):
+        keep, skip = len(before), 0
+    else:
+        keep = sum(word.start < middle for word in before)
+        skip = sum(word.end <= middle for word in after)
+        # Two versions of a word on either side of the middle: neither would be taken.
+        if (
+            keep < len(before)
+            and skip
+            and before[keep].start - after[skip - 1].start <= SAME_WORD_SECONDS
+            and not _meets(before[keep], after[skip:])
+            and not _meets(after[skip - 1], before[:keep])
+        ):
+            return keep + 1, skip
+    # One word that both have at the Seam is taken only once.
     if keep and skip < len(after):
         last, first = before[keep - 1], after[skip]
         if (
@@ -277,47 +345,90 @@ def _seam(before: Sequence[Word], after: Sequence[Word], start: float) -> tuple[
     return keep, skip
 
 
+def _meets(word: Word, others: Sequence[Word]) -> bool:
+    """Whether a word of the other Chunk sounds at the same time."""
+    return any(other.start < word.end and word.start < other.end for other in others)
+
+
+class _Heard(NamedTuple):
+    """A word of an overlap: its place in its Chunk's words, and its text to compare."""
+
+    index: int
+    text: str
+    start: float
+
+
 def _shared(
     before: Sequence[Word], after: Sequence[Word], start: float
 ) -> list[tuple[int, int, bool]]:
-    """The words both Chunks heard in their overlap: index in each, and whether in a run.
-
-    Each word is paired with the equal one nearest in time, and only if that holds both ways,
-    so repeats ("да-да-да") pair up right. SequenceMatcher then finds the pairs in one order.
-    """
+    """The words both Chunks heard in their overlap: index in each, and whether in a run."""
     # A little wider than the overlap, because a model's times may be slightly off.
     low, high = start - SAME_WORD_SECONDS, start + OVERLAP_SECONDS + SAME_WORD_SECONDS
     ours, theirs = (
-        [(i, _plain(w.text), w.start) for i, w in enumerate(words) if low <= w.start <= high]
+        [_Heard(i, _plain(w.text), w.start) for i, w in enumerate(words) if low <= w.start <= high]
         for words in (before, after)
     )
     # A dash on its own is no word, so it neither matches nor breaks a run.
-    ours, theirs = ([w for w in words if w[1]] for words in (ours, theirs))
-
-    def nearest(word: tuple[int, str, float], others: list[tuple[int, str, float]]) -> int | None:
-        gaps = [(round(abs(time - word[2]), 3), i) for i, text, time in others if text == word[1]]
-        gap, index = min(gaps, default=(math.inf, None))
-        return index if gap <= SAME_WORD_SECONDS else None
-
-    pairs = {word[0]: nearest(word, theirs) for word in ours}
-    partners = {word[0]: nearest(word, ours) for word in theirs}
-    # A paired word gets one name in both sequences, any other a name the other lacks.
-    blocks = SequenceMatcher(
-        None,
-        [i if j is not None and partners[j] == i else -1 for i, j in pairs.items()],
-        [i if i is not None and pairs[i] == j else -2 for j, i in partners.items()],
-        autojunk=False,
-    ).get_matching_blocks()
+    ours, theirs = ([word for word in words if word.text] for words in (ours, theirs))
+    pairs = _nearest_pairs(ours, theirs)
+    plain = _aligned(ours, theirs, [w.text for w in ours], [w.text for w in theirs])
+    # In repeats ("да-да-да") the order alone may be one word off where a Chunk's edge cut them,
+    # and the times alone where the Chunks disagree on them. Only the latter leaves words
+    # unpaired between pairs, so then the order is right.
+    if len(plain) > len(pairs) and _unpaired(plain) < _unpaired(pairs):
+        pairs = plain
+    known = set(pairs)
     return [
-        (ours[block.a + n][0], theirs[block.b + n][0], block.size > 1)
-        for block in blocks
-        for n in range(block.size)
+        (ours[a].index, theirs[b].index, bool({(a - 1, b - 1), (a + 1, b + 1)} & known))
+        for a, b in pairs
     ]
 
 
+def _nearest_pairs(ours: Sequence[_Heard], theirs: Sequence[_Heard]) -> list[tuple[int, int]]:
+    """Pairs of equal words of which each is the nearest in time to the other."""
+
+    def nearest(word: _Heard, others: Sequence[_Heard]) -> int:
+        gaps = [(abs(w.start - word.start), n) for n, w in enumerate(others) if w.text == word.text]
+        return min(gaps, default=(0.0, -1))[1]
+
+    partners = [nearest(word, ours) for word in theirs]
+    chosen = [nearest(word, theirs) for word in ours]
+    # A paired word gets one name in both sequences, any other a name the other lacks.
+    return _aligned(
+        ours,
+        theirs,
+        [a if b >= 0 and partners[b] == a else -1 for a, b in enumerate(chosen)],
+        [a if a >= 0 and chosen[a] == b else -2 for b, a in enumerate(partners)],
+    )
+
+
+def _aligned(
+    ours: Sequence[_Heard], theirs: Sequence[_Heard], names: Sequence, other_names: Sequence
+) -> list[tuple[int, int]]:
+    """Positions of words with equal names, in one order and close enough in time."""
+    blocks = SequenceMatcher(None, names, other_names, autojunk=False).get_matching_blocks()
+    pairs = [(block.a + n, block.b + n) for block in blocks for n in range(block.size)]
+    return [
+        (a, b)
+        for a, b in pairs
+        # Rounded to milliseconds, so float noise can't move the limit.
+        if round(abs(ours[a].start - theirs[b].start), 3) <= SAME_WORD_SECONDS
+    ]
+
+
+def _unpaired(pairs: Sequence[tuple[int, int]]) -> int:
+    """How many words of both Chunks have no partner between the first pair and the last."""
+    if not pairs:
+        return 0
+    (a, b), (last_a, last_b) = pairs[0], pairs[-1]
+    return (last_a - a + 1) + (last_b - b + 1) - 2 * len(pairs)
+
+
 def _plain(text: str) -> str:
-    """A word without what two answers may write differently."""
-    return re.sub(r"[\W_]", "", text.lower().replace("ё", "е"))
+    """A word without what two answers may write differently: case, punctuation and ё."""
+    text = unicodedata.normalize("NFC", text.lower()).replace("ё", "е")
+    # Marks stay: vowel signs tell words apart in Hindi, Thai and others.
+    return "".join(char for char in text if unicodedata.category(char)[0] in "LMN")
 
 
 def segments(words: Sequence[Word]) -> tuple[Segment, ...]:
@@ -360,6 +471,8 @@ def _to_mp3(audio: Path, target: Path) -> None:
     command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio)]
     # No tags or chapters: they can hold names and places, which the request needn't carry.
     command += ["-vn", "-map_metadata", "-1", "-map_chapters", "-1"]
+    # Else ffmpeg drops the silence before a track that starts late, or in a gap inside it.
+    command += ["-af", "aresample=async=1:first_pts=0"]
     command += ["-ac", "1", "-ar", "16000", "-b:a", "64k"]
     command += ["-reservoir", "0", "-write_xing", "0", "-id3v2_version", "0", str(target)]
     done = run_ffmpeg(command, check=False, capture_output=True)

@@ -108,6 +108,8 @@ def test_the_language_goes_with_every_chunk_and_is_stored(openrouter, ffmpeg, au
         # Two short stretches of one language outweigh a longer one of another.
         ([("en", 3), ("RU", 4), ("en", 2)], "en"),
         ([("en", 3), ("RU", 6), ("en", 2)], "ru"),
+        # One language under several codes is counted together.
+        ([("eng", 3), ("ru", 4), ("en", 2)], "en"),
         # What a model calls silence doesn't count, and neither does a missing language.
         ([("en", 0), ("ru", 1), ("en", 0)], "ru"),
         ([(None, 9), ("ru", 1), (None, 9)], "ru"),
@@ -189,3 +191,9 @@ def test_the_mp3_can_be_cut_at_any_frame(openrouter, ffmpeg, audio, tmp_path):
     (command,) = ffmpeg.commands
     for option in ("-reservoir", "-write_xing", "-id3v2_version"):
         assert command[command.index(option) + 1] == "0"
+
+
+def test_silence_before_and_inside_the_audio_track_is_kept(openrouter, ffmpeg, audio, tmp_path):
+    pipeline.run(str(audio), tmp_path / "out", model=MAI)
+    (command,) = ffmpeg.commands
+    assert command[command.index("-af") + 1] == "aresample=async=1:first_pts=0"
