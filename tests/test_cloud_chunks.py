@@ -196,4 +196,12 @@ def test_the_mp3_can_be_cut_at_any_frame(openrouter, ffmpeg, audio, tmp_path):
 def test_silence_before_and_inside_the_audio_track_is_kept(openrouter, ffmpeg, audio, tmp_path):
     pipeline.run(str(audio), tmp_path / "out", model=MAI)
     (command,) = ffmpeg.commands
-    assert command[command.index("-af") + 1] == "aresample=async=1:first_pts=0"
+    assert command[command.index("-af") + 1].endswith("aresample=async=1:first_pts=0")
+
+
+def test_no_audio_is_lost_where_timestamps_jump_back(openrouter, ffmpeg, audio, tmp_path):
+    pipeline.run(str(audio), tmp_path / "out", model=MAI)
+    (command,) = ffmpeg.commands
+    assert command[command.index("-af") + 1] == (
+        "asetpts='st(1,max(PTS,ld(0)));st(0,ld(1)+NB_SAMPLES);ld(1)',aresample=async=1:first_pts=0"
+    )
