@@ -1,6 +1,6 @@
 # OpenRouter for hosted transcription, only when named
 
-A Run can send its audio to a speech-to-text model on OpenRouter, because the Linux server has no Metal GPU for `mlx-whisper`. It happens only with `-m openrouter` or `-m openrouter/<author>/<model>`; the default stays local, and a machine without Metal gives an error instead of switching to the cloud. OpenRouter puts many models behind one request format and one key, so changing the model is a different name rather than new code. The default is `microsoft/mai-transcribe-2.5`, chosen by a probe on 2026-12-27 (see `.scratch/openrouter/spec.md`).
+A Run can send its audio to a speech-to-text model on OpenRouter, because the Linux server has no Metal GPU for `mlx-whisper`. It happens only with `-m openrouter` or `-m openrouter/<author>/<model>`; the default stays local, and a machine without Metal gives an error instead of switching to the cloud. OpenRouter puts many models behind one request format and one key, so changing the model is a different name rather than new code. The default is `moondream/parakeet-ultra`, chosen for its price by a probe on 2026-12-27 (see `.scratch/openrouter/spec.md`); it replaced `microsoft/mai-transcribe-2.5`, which makes fewer errors, knows more languages and costs $0.10 per hour of audio instead of $0.06.
 
 ## Considered Options
 

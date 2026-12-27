@@ -719,7 +719,7 @@ def two_calls(out, first, second, *, children):
     return (out / "models").read_text().split()
 
 
-FULL = "openrouter/microsoft/mai-transcribe-2.5"
+FULL = "openrouter/moondream/parakeet-ultra"
 SCRIBE = "openrouter/elevenlabs/scribe-v3"
 
 

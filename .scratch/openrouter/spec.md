@@ -58,7 +58,7 @@ I add `-m openrouter` to a Run, and its audio is transcribed by a Cloud model th
 
 **Model names.** A model is a local name (`turbo`, `large-v3`, `tiny`), `openrouter`, or `openrouter/<author>/<model>`, where the last part may carry a suffix such as `:free`. Anything else is rejected with the accepted forms. The CLI, `export` and the MCP server share one check, so they agree.
 
-**Choosing for bare `openrouter`.** With `-l`, a table in code from language to model; without `-l`, or for a language not in the table, `microsoft/mai-transcribe-2.5`. A language enters the table only when another model is clearly better or the default doesn't support it.
+**Choosing for bare `openrouter`.** With `-l`, a table in code from language to model; without `-l`, `moondream/parakeet-ultra`. It also takes the 25 European languages it knows; the others go to `microsoft/mai-transcribe-2.5`, or to Scribe when only that lists them. The default was MAI until the user asked for a cheaper one.
 
 **Cloud module.** A new worker module next to `transcribe`, the only one that talks to OpenRouter (an import-linter contract checks it for the HTTP client it uses). Its interface mirrors `transcribe`: a Media file, a model, a language and a progress callback in, a Transcript and its cost out. Cutting, requests, retries, joining and segment building stay inside. The Pipeline picks the module by the model name. HTTP goes through the standard library *(spec)*.
 
@@ -71,6 +71,8 @@ I add `-m openrouter` to a Run, and its audio is transcribed by a Cloud model th
 **Segments.** Built from words, by pauses and sentence ends with an upper length, because MAI and Grok often return five minutes as one segment. Pieces of a word that a model returns separately (Whisper does) are put together first. Words that meet in a script written without spaces (Han, Kana, Thai, Lao, Khmer, Burmese) are joined without one, and 。？！ end a sentence too.
 
 **Language.** `-l` goes with every Chunk and is stored. Without it each Chunk detects its own, and the Transcript records the one that covers the most time.
+
+**Spelling.** Words are written as in the answer's `text`, which may alone have the punctuation, when its letters are those of the words. Tags such as `<|speaker:0|>` are dropped.
 
 **Answers without word times.** Text without words is an error naming the model. No text and no words is silence and gives nothing *(spec)*. The catalogue is not consulted, because it was wrong for Voxtral.
 
@@ -147,3 +149,19 @@ Four models on four 5-minute cuts of public talks and an interview, scored again
 ### Linux server on 2026-12-27
 
 `uv` and Node are installed; `ffmpeg` is missing. YouTube audio downloaded without a sign-in in the morning; later the same day it answered "Sign in to confirm you're not a bot". The key is in the gitignored `.env`, which the program doesn't load: `uv run --env-file .env media-transcribe ...`. Don't print or read the file. `uv sync` and `scripts/check` have not been run here.
+
+### Cheaper models, 2026-12-27
+
+Asked for after a 13-hour course cost $1.35 with MAI. Words missed or wrong, in % of the reference captions, on the probe's four five-minute clips (fillers a model adds are not counted), and the price of an hour:
+
+| Model | Russian | English | $ per hour | Note |
+|---|---|---|---|---|
+| `microsoft/mai-transcribe-2.5` | 4.5, 3.1 | 0.9, 2.6 | 0.10 | |
+| `fish-audio/transcribe-2-pro:free` | 4.5, not run | not run | 0 | about 50 requests a day; may be withdrawn |
+| `moondream/parakeet-ultra` | 7.3, 5.8 | 1.1, 3.7 | 0.06 | the default; 25 European languages, nonsense for Chinese |
+| `qwen/qwen3-asr-1.7b` | 10.0, 4.8 | 0.9, 3.7 | 0.027 | loses punctuation on long recordings; garbled part of a Chinese clip |
+| `nvidia/nemotron-3.5-transcribe` | 5.5, 4.4 | 1.8, 5.1 | 0.06 | translated a Russian lecture into English |
+| `nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b` | 11.1, 7.3 | 1.9, 8.6 | 0.012 | |
+| `openai/whisper-large-v3-turbo` | 13.5, 13.0 | 0.8, 5.2 | 0.012 | |
+
+`cohere/transcribe-2` and `-nano` returned nonsense for Russian. Qwen was the default for a few hours. On a 16-minute Russian talk it had 12.8 punctuation marks per 100 words against 19.7 for `parakeet-ultra` and 22.7 for MAI and `fish-audio`, left whole minutes without any, and added a word at the Seam; `parakeet-ultra` joined there cleanly.

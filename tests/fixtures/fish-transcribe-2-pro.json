@@ -1,0 +1,219 @@
+{
+ "text": "<|speaker:0|> [crowd talking noise] All right, so here we are, one of the uh elephants. [sound of elephant trumpeting] Um, cool thing about these guys is that they have really, really, really long, um, trunks. And that's, that's cool. [crowd talking noise] And that's pretty much all there is to say.",
+ "language": "en",
+ "duration": 19.152,
+ "segments": [
+  {
+   "id": 0,
+   "start": 1.44,
+   "end": 18.48,
+   "text": "<|speaker:0|> [crowd talking noise] All right, so here we are, one of the uh elephants. [sound of elephant trumpeting] Um, cool thing about these guys is that they have really, really, really long, um, trunks. And that's, that's cool. [crowd talking noise] And that's pretty much all there is to say."
+  }
+ ],
+ "words": [
+  {
+   "word": "All",
+   "start": 1.44,
+   "end": 1.52
+  },
+  {
+   "word": "right",
+   "start": 1.52,
+   "end": 1.6
+  },
+  {
+   "word": "so",
+   "start": 1.6,
+   "end": 1.68
+  },
+  {
+   "word": "here",
+   "start": 1.68,
+   "end": 1.84
+  },
+  {
+   "word": "we",
+   "start": 1.84,
+   "end": 1.92
+  },
+  {
+   "word": "are",
+   "start": 1.92,
+   "end": 2.24
+  },
+  {
+   "word": "one",
+   "start": 2.48,
+   "end": 2.56
+  },
+  {
+   "word": "of",
+   "start": 2.56,
+   "end": 2.64
+  },
+  {
+   "word": "the",
+   "start": 2.64,
+   "end": 2.8
+  },
+  {
+   "word": "uh",
+   "start": 2.8,
+   "end": 3.04
+  },
+  {
+   "word": "elephants",
+   "start": 3.04,
+   "end": 3.44
+  },
+  {
+   "word": "Um",
+   "start": 4.48,
+   "end": 4.8
+  },
+  {
+   "word": "cool",
+   "start": 5.36,
+   "end": 5.44
+  },
+  {
+   "word": "thing",
+   "start": 5.52,
+   "end": 5.76
+  },
+  {
+   "word": "about",
+   "start": 6,
+   "end": 6.16
+  },
+  {
+   "word": "these",
+   "start": 6.16,
+   "end": 6.24
+  },
+  {
+   "word": "guys",
+   "start": 6.32,
+   "end": 6.56
+  },
+  {
+   "word": "is",
+   "start": 6.56,
+   "end": 6.72
+  },
+  {
+   "word": "that",
+   "start": 7.2,
+   "end": 7.36
+  },
+  {
+   "word": "they",
+   "start": 7.36,
+   "end": 7.44
+  },
+  {
+   "word": "have",
+   "start": 7.44,
+   "end": 7.6
+  },
+  {
+   "word": "really",
+   "start": 8,
+   "end": 8.4
+  },
+  {
+   "word": "really",
+   "start": 9.28,
+   "end": 9.6
+  },
+  {
+   "word": "really",
+   "start": 9.68,
+   "end": 10
+  },
+  {
+   "word": "long",
+   "start": 10.24,
+   "end": 10.64
+  },
+  {
+   "word": "um",
+   "start": 10.88,
+   "end": 11.04
+  },
+  {
+   "word": "trunks",
+   "start": 12.16,
+   "end": 12.48
+  },
+  {
+   "word": "And",
+   "start": 12.96,
+   "end": 13.08
+  },
+  {
+   "word": "that's",
+   "start": 13.2,
+   "end": 13.32
+  },
+  {
+   "word": "that's",
+   "start": 13.44,
+   "end": 13.6
+  },
+  {
+   "word": "cool",
+   "start": 13.6,
+   "end": 13.76
+  },
+  {
+   "word": "And",
+   "start": 17.04,
+   "end": 17.2
+  },
+  {
+   "word": "that's",
+   "start": 17.2,
+   "end": 17.36
+  },
+  {
+   "word": "pretty",
+   "start": 17.36,
+   "end": 17.6
+  },
+  {
+   "word": "much",
+   "start": 17.6,
+   "end": 17.76
+  },
+  {
+   "word": "all",
+   "start": 17.76,
+   "end": 18
+  },
+  {
+   "word": "there",
+   "start": 18,
+   "end": 18.16
+  },
+  {
+   "word": "is",
+   "start": 18.16,
+   "end": 18.16
+  },
+  {
+   "word": "to",
+   "start": 18.4,
+   "end": 18.48
+  },
+  {
+   "word": "say",
+   "start": 18.48,
+   "end": 18.48
+  }
+ ],
+ "usage": {
+  "seconds": 20,
+  "cost": 0
+ }
+}

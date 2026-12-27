@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 from support import load
 
-RECORDED = ["mai-transcribe-2.5.json", "grok-stt-2.0.json"]
+RECORDED = [
+    "mai-transcribe-2.5.json",
+    "grok-stt-2.0.json",
+    "parakeet-ultra.json",
+    "qwen3-asr-1.7b.json",
+    "fish-transcribe-2-pro.json",
+]
 KEPT = {"text", "usage", "language", "duration", "segments", "words"}
 SCRIPT = Path(__file__).parent.parent / "scripts/record-openrouter-fixture"
 
@@ -15,7 +21,8 @@ SCRIPT = Path(__file__).parent.parent / "scripts/record-openrouter-fixture"
 @pytest.mark.parametrize("name", RECORDED)
 def test_a_recorded_answer_holds_nothing_about_the_account(name):
     answer = load(name)
-    assert set(answer) == KEPT
+    # parakeet-ultra never says which language it heard.
+    assert KEPT - {"language"} <= set(answer) <= KEPT
     assert set(answer["usage"]) == {"seconds", "cost"}
     assert "user_" not in str(answer)
 
