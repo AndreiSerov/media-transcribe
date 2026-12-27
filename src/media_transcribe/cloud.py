@@ -885,7 +885,7 @@ def _joined(last: Word, piece: Word) -> Word | None:
     before, after = last.text[-1], piece.text[0]
     unspaced = _UNSPACED.match(before) or _UNSPACED.match(after)
     # In "real" + "ity" or "Кто" + "-то" a pause is a wrong time, not the end of a line.
-    may_part = unspaced or (after.isalnum() and not before.isalnum())
+    may_part = unspaced or before in "—–…"
     if may_part and round(piece.start - last.end, 3) >= PAUSE_SECONDS:
         return None
     if unspaced and last.text.rstrip(_CLOSING).endswith(_SENTENCE_END):

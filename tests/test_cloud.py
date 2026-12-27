@@ -402,7 +402,10 @@ def test_words_are_written_as_in_the_text(openrouter, ffmpeg, tmp_path, said, wo
             [(0, 1), (30, 31), (61, 62)],
         ),
         ("Wait—what now", [("Wait", 0, 1), ("what", 40, 41), ("now", 41, 42)], [(0, 1), (40, 42)]),
-        # Nor does a mark hide one, or an entry with no text.
+        # But a wrong time inside a word doesn't split it.
+        ("Кто-то", [(" Кто", 0, 1), ("-то", 3, 4)], [(0, 4)]),
+        ("3.5", [(" 3", 0, 1), (".5", 2.5, 3)], [(0, 3)]),
+        # A mark doesn't hide a pause, nor does an entry with no text.
         (
             "Hi, there",
             [("Hi", 0, 0.5), (",", 0.5, 60), ("there", 60, 60.5)],
