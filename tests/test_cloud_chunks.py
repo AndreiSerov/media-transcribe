@@ -166,7 +166,8 @@ def test_a_failure_in_a_later_chunk_says_what_the_run_had_cost(
     openrouter, ffmpeg, audio, temp, tmp_path, capsys, failure, shown
 ):
     ffmpeg.seconds = 2000
-    openrouter.answers = [said(cost=0.1), said(cost=0.1), failure]
+    # A dropped connection is tried four times in all before the Run gives up.
+    openrouter.answers = [said(cost=0.1), said(cost=0.1), *[failure] * 4]
     assert cli.main([str(audio), "-o", str(tmp_path / "out"), "-m", MAI]) == 1
     assert f"Cost: {shown}\n" in capsys.readouterr().err
     assert pipeline.list_transcripts() == []

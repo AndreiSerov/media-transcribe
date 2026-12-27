@@ -126,6 +126,7 @@ def openrouter(monkeypatch):
 
     It answers `answer` (a recorded response by default), or `status` with an error body.
     `answers`, when set, holds one answer (or an exception to raise) for each request in order.
+    Nothing really waits before a retry: `pauses` holds the seconds asked for.
     """
 
     class Fake:
@@ -135,6 +136,7 @@ def openrouter(monkeypatch):
         error: ClassVar[Exception | None] = None
         requests: ClassVar[list] = []  # the urllib requests, in order
         timeouts: ClassVar[list] = []
+        pauses: ClassVar[list] = []
 
         @classmethod
         def sent(cls) -> list[dict]:
@@ -160,7 +162,9 @@ def openrouter(monkeypatch):
     Fake.error = None
     Fake.requests = []
     Fake.timeouts = []
+    Fake.pauses = []
     monkeypatch.setattr(cloud, "urlopen", Fake.open)
+    monkeypatch.setattr(cloud, "sleep", Fake.pauses.append)
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
     return Fake
 

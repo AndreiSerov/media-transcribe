@@ -66,6 +66,7 @@ A full name reuses only that model's Transcript.
 - **Cost:** OpenRouter charges your credit, about $0.10 per hour of audio for the default model (other models differ). Each Run prints what it cost on stderr.
 - **Models:** the model must return word times. One that doesn't, such as `mistralai/voxtral-mini-transcribe-3-1`, gives an error after the request has been paid for.
 - **Length:** any. A recording longer than 15 minutes is cut into Chunks of 15 minutes that overlap by 10 seconds. They are sent one after another and joined into one text. Without `-l` each Chunk detects its own language, and the Transcript records the one with the most speech.
+- **Failures:** a rate limit (429), a server error (5xx), a timeout (also 408) and a dropped connection are retried up to 3 times per Chunk, after 2, 4 and 8 seconds, or after what `Retry-After` asks for, at most 60. Each retry prints a line on stderr. A request that has no whole answer after 10 minutes counts as timed out. A retry after a timeout may pay twice for one Chunk, because the provider may have finished the first try. Other errors end the Run at once; a 402 means the OpenRouter credit has run out or is too low ([add credit](https://openrouter.ai/settings/credits)). After a failure nothing is stored, downloaded media is kept, and a rerun sends every Chunk again. stderr still says what the Run had paid.
 
 The Transcript is stored under the full name, which `list` shows. `export -m` takes a full name, or `openrouter` for the newest Cloud Transcript. The MCP tool takes local models only.
 

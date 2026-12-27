@@ -234,7 +234,7 @@ def _transcribe(
     print(f"Transcribing with {model}: {media.path.name}", file=sys.stderr)
     with _stage(report, "transcribe") as update:
         if in_cloud:
-            transcript = _run_cloud(media.path, model, language, update)
+            transcript = _run_cloud(media.path, model, language, update, _between_bars(progress))
         else:
             transcript = transcribe.run(media.path, model=model, language=language, progress=update)
     stored = lib.store(resolved.key, source=source, title=media.title, transcript=transcript)
@@ -243,22 +243,39 @@ def _transcribe(
     return stored
 
 
+def _between_bars(progress: Progress | None) -> Callable[[str], None]:
+    """Print a line about a Run in progress on stderr, on its own line."""
+
+    def say(line: str) -> None:
+        # A bar drawn in place, like the CLI's, is mid-line until it is closed.
+        close = getattr(progress, "close", None)
+        if close is not None:
+            close()
+        print(line, file=sys.stderr)
+
+    return say
+
+
 def _run_cloud(
-    audio: Path, model: str, language: str | None, progress: Callable[[float], None]
+    audio: Path,
+    model: str,
+    language: str | None,
+    progress: Callable[[float], None],
+    say: Callable[[str], None],
 ) -> Transcript:
     """Transcribe in the cloud and say on stderr what it cost, also when it fails after paying."""
     try:
-        result = cloud.run(audio, model=model, language=language, progress=progress)
+        result = cloud.run(audio, model=model, language=language, progress=progress, say=say)
     except cloud.CloudError as error:
         if error.paid:
-            _say_cost(error.cost)
+            say(_cost_line(error.cost))
         raise
-    _say_cost(result.cost)
+    say(_cost_line(result.cost))
     return result.transcript
 
 
-def _say_cost(cost: float | None) -> None:
-    print("Cost: unknown" if cost is None else f"Cost: ${cost:.4f}", file=sys.stderr)
+def _cost_line(cost: float | None) -> str:
+    return "Cost: unknown" if cost is None else f"Cost: ${cost:.4f}"
 
 
 class Outcome(Enum):

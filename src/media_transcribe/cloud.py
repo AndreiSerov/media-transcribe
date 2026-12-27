@@ -8,15 +8,22 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
+import threading
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC
 from difflib import SequenceMatcher
+from email.message import Message
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from pathlib import Path
 from subprocess import run as run_ffmpeg  # tests replace this name
-from typing import NamedTuple
+from time import sleep  # tests replace this name
+from time import time as now  # tests replace this name
+from typing import NamedTuple, TypeVar
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -24,6 +31,7 @@ from media_transcribe.errors import UserError
 from media_transcribe.transcript import Segment, Transcript
 
 URL = "https://openrouter.ai/api/v1/audio/transcriptions"
+CREDITS_URL = "https://openrouter.ai/settings/credits"
 KEY_VARIABLE = "OPENROUTER_API_KEY"
 PREFIX = "openrouter"
 DEFAULT_MODEL = "microsoft/mai-transcribe-2.5"
@@ -53,8 +61,17 @@ _ALIASES = (
     "per:fa rum:ro slo:sk wel:cy nb:no nn:no nob:no nno:no"
 )
 _CANONICAL = dict(pair.split(":") for pair in _ALIASES.split())
-# Longer than the 60 seconds OpenRouter gives a provider, so its own error arrives.
-TIMEOUT_SECONDS = 180
+# How long one socket operation may wait: longer than the 60 seconds OpenRouter gives a provider,
+# so its own error arrives. Python holds the whole upload to it too, and the 10 MB a 15-minute
+# Chunk takes as base64 need 300 seconds at 256 kbit/s.
+TIMEOUT_SECONDS = 300
+# How long a whole request may take, which the limit above doesn't say: a server that sends a
+# byte now and then never exceeds it. Room for such an upload, the provider and the answer.
+REQUEST_SECONDS = 600
+# The seconds before each retry of a request, so as many retries as there are pauses.
+RETRY_PAUSES = (2, 4, 8)
+# The most of the pause that a Retry-After header gets.
+LONGEST_PAUSE_SECONDS = 60
 CHUNK_SECONDS = 900
 OVERLAP_SECONDS = 10
 # Every frame of the MP3 has the same size and length, so a length needs no measuring and a cut
@@ -87,6 +104,9 @@ _UNSPACED = re.compile(
 )
 
 
+_T = TypeVar("_T")
+
+
 class _NoRedirect(HTTPRedirectHandler):
     """A redirect would take the key to wherever it points, so a 3xx is an HTTP error."""
 
@@ -105,6 +125,8 @@ class CloudError(UserError):
 
     paid = False
     cost: float | None = None
+    retryable = False  # whether the same request may well succeed a little later
+    retry_after: float | None = None  # the seconds OpenRouter asked to wait before that
 
 
 class Word(NamedTuple):
@@ -148,13 +170,17 @@ def require_key() -> str:
     return key
 
 
+def _say(line: str) -> None:
+    print(line, file=sys.stderr)
+
+
 def answer(audio: Path, *, model: str, language: str | None) -> dict:
     """What OpenRouter says about audio, sent as one request; fixtures are recorded from it."""
     key = require_key()
     with tempfile.TemporaryDirectory() as folder:
         recording = Path(folder) / "recording.mp3"
         _to_mp3(audio, recording)
-        return _request(recording.read_bytes(), model, language, key)
+        return _send(recording.read_bytes(), model, language, key, costs=[], say=_say)
 
 
 def run(
@@ -163,8 +189,12 @@ def run(
     model: str,
     language: str | None,
     progress: Callable[[float], None] | None = None,
+    say: Callable[[str], None] = _say,
 ) -> Result:
-    """Transcribe audio with a Cloud model, under its full name. Nothing is kept on disk."""
+    """Transcribe audio with a Cloud model, under its full name. Nothing is kept on disk.
+
+    A request that fails in passing is retried, and `say` gets a line for each retry.
+    """
     key = require_key()
     chunks: list[tuple[float, list[Word]]] = []
     languages: list[str] = []
@@ -176,7 +206,7 @@ def run(
         try:
             for start in starts:
                 chunk = _cut(recording, start, last=start == starts[-1])
-                said = _request(chunk, model, language, key)
+                said = _send(chunk, model, language, key, costs=costs, say=say)
                 costs.append(_cost(said))
                 chunks.append((start, _words(said, model)))
                 languages.append(canonical_language(str(said.get("language") or "")))
@@ -482,6 +512,41 @@ def _to_mp3(audio: Path, target: Path) -> None:
         raise CloudError(f"ffmpeg couldn't read the audio of {audio.name}: {why}")
 
 
+def _send(
+    chunk: bytes,
+    model: str,
+    language: str | None,
+    key: str,
+    *,
+    costs: list[float | None],
+    say: Callable[[str], None],
+) -> dict:
+    """The answer to one Chunk, retried while the failure may pass.
+
+    The cost of a failed try that was paid for goes into `costs`, but that of the last one stays
+    with the error raised.
+    """
+    retries = 0
+    while True:
+        try:
+            return _request(chunk, model, language, key)
+        except CloudError as error:
+            if not error.retryable:
+                raise
+            why = str(error).rstrip(".")
+            if retries == len(RETRY_PAUSES):
+                error.args = (f"{why}; gave up after {retries} retries",)
+                raise
+            if error.paid:
+                costs.append(error.cost)
+                if error.cost is not None:
+                    why = f"{why}; that try cost ${error.cost:.4f}"
+            pause = RETRY_PAUSES[retries] if error.retry_after is None else error.retry_after
+            retries += 1
+            say(f"{why}; trying again in {pause:g} s (retry {retries} of {len(RETRY_PAUSES)})")
+            sleep(pause)
+
+
 def _request(chunk: bytes, model: str, language: str | None, key: str) -> dict:
     """Send one request to OpenRouter and return its answer. The only place that sends."""
     audio = base64.b64encode(chunk).decode()
@@ -500,35 +565,127 @@ def _request(chunk: bytes, model: str, language: str | None, key: str) -> dict:
         method="POST",
     )
     try:
-        try:
-            with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-                answer = json.loads(response.read())
-        except HTTPError as error:
-            with error:
-                said = _message(error.read(), key, audio)
-            raise CloudError(f"OpenRouter answered {error.code}{said}") from None
+        status, headers, received = _within(REQUEST_SECONDS, lambda: _exchange(request))
     except (OSError, HTTPException) as error:
         reason = getattr(error, "reason", None) or str(error) or type(error).__name__
-        raise CloudError(f"Can't reach OpenRouter: {_clean(str(reason), key, audio)}") from None
+        failure = CloudError(f"Can't reach OpenRouter: {_clean(str(reason), key, audio)}")
+        failure.retryable = True
+        raise failure from None
+    if status is not None:
+        body = _parsed(received)
+        said = f"answered {status}{_message(body, key, audio)}"
+        raise _failure(said, status, body, headers)
+    try:
+        answer = json.loads(received)
     except ValueError:
         raise CloudError("OpenRouter sent an answer that isn't JSON.") from None
     if not isinstance(answer, dict):
         raise CloudError("OpenRouter sent an answer that isn't a JSON object.")
     if answer.get("error") is not None:
-        failure = CloudError(
-            f"OpenRouter sent an error{_message(json.dumps(answer).encode(), key, audio)}"
-        )
-        failure.cost = _cost(answer)
-        failure.paid = failure.cost is not None
-        raise failure
+        code = _code(answer["error"])
+        said = f"sent an error{'' if code is None else f' {code}'}{_message(answer, key, audio)}"
+        raise _failure(said, code, answer, headers)
     return answer
 
 
-def _message(body: bytes, key: str, audio: str) -> str:
+def _exchange(request: Request) -> tuple[int | None, Message | None, bytes]:
+    """Send request: the status if it is an HTTP error, the headers and the body."""
+    try:
+        with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            return None, getattr(response, "headers", None), response.read()
+    except HTTPError as error:
+        with error:
+            try:
+                body = error.read()
+            except (OSError, HTTPException):
+                body = b""  # the status says enough
+        return error.code, error.headers, body
+
+
+def _within(seconds: float, call: Callable[[], _T]) -> _T:
+    """What call returns, or a TimeoutError when it takes longer than seconds.
+
+    The call gets a thread of its own, because nothing else ends a read that keeps getting
+    bytes: a signal reaches only the main thread. A call that is too slow is left behind, and
+    its daemon thread ends with the process at the latest.
+    """
+    returned: list[_T] = []
+    raised: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            returned.append(call())
+        except BaseException as error:  # noqa: BLE001 - raised again in the caller's thread
+            raised.append(error)
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise TimeoutError(f"no whole answer within {seconds:g} seconds")
+    if raised:
+        raise raised[0]
+    return returned[0]
+
+
+def _code(error: object) -> int | None:
+    """The HTTP status that an error of an answer with status 200 stands for, if it has one."""
+    code = str(error.get("code")) if isinstance(error, dict) else ""
+    return int(code) if re.fullmatch("[1-5][0-9][0-9]", code) else None
+
+
+def _failure(said: str, status: int | None, body: dict, headers: Message | None) -> CloudError:
+    """The error for what OpenRouter `said`, with its status read as an HTTP status."""
+    if status == 402:
+        failure = CloudError(
+            "The OpenRouter credit has run out or is too low. "
+            f"Add credit at {CREDITS_URL}. OpenRouter {said}"
+        )
+    else:
+        failure = CloudError(f"OpenRouter {said}")
+    failure.retryable = _retryable(status)
+    failure.retry_after = _retry_after(headers)
+    failure.cost = _cost(body)
+    failure.paid = failure.cost is not None
+    return failure
+
+
+def _retryable(status: object) -> bool:
+    """Whether an HTTP status says to try again: a timeout, a rate limit or a server's fault."""
+    return isinstance(status, int) and (status in (408, 429) or 500 <= status < 600)
+
+
+def _retry_after(headers: Message | None) -> float | None:
+    """The pause a Retry-After header asks for, in seconds or until a date; None for nonsense."""
+    value = str((headers or {}).get("Retry-After") or "").strip()
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+        except (ValueError, TypeError, OverflowError):
+            return None
+        # A date without a zone is in UTC, as HTTP has it.
+        seconds = date.replace(tzinfo=date.tzinfo or UTC).timestamp() - now()
+    if math.isnan(seconds):
+        return None
+    return min(max(seconds, 0.0), LONGEST_PAUSE_SECONDS)
+
+
+def _parsed(body: bytes) -> dict:
+    """The JSON object of an error body, or an empty one."""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _message(body: dict, key: str, audio: str) -> str:
     """`: <error.message>` of an error body, and nothing else of it (it may name the account)."""
     try:
-        message = json.loads(body)["error"]["message"]
-    except (ValueError, LookupError, TypeError):
+        message = body["error"]["message"]
+    except (LookupError, TypeError):
         return ""
     return f": {_clean(str(message), key, audio)}"
 
@@ -536,6 +693,7 @@ def _message(body: bytes, key: str, audio: str) -> str:
 def _clean(text: str, key: str, audio: str) -> str:
     """Text from outside, fit to show: without the key or the audio, and not endless."""
     text = _BASE64.sub("...", text.replace(key, "***").replace(audio, "..."))
+    text = " ".join(text.split())  # a message is one line
     return text if len(text) <= MESSAGE_LENGTH else f"{text[:MESSAGE_LENGTH]}..."
 
 
