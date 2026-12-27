@@ -34,7 +34,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "-l",
         "--language",
         help="language code such as ru; detected if omitted. With -m openrouter, "
-        "give it for speech in a non-European language, such as zh",
+        "give it for speech outside the 25 languages the README names, such as zh",
     )
     parser.add_argument(
         "--browser",

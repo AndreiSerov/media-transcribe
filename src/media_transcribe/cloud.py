@@ -583,7 +583,7 @@ def segments(words: Sequence[Word]) -> tuple[Segment, ...]:
         line = built[-1] if built else None
         if (
             line is None
-            or line[-1].text.rstrip(_CLOSING).endswith(_SENTENCE_END)
+            or line[-1].text.rstrip(f"{_CLOSING} ").endswith(_SENTENCE_END)
             # Rounded to milliseconds, so float noise can't move a limit.
             or round(word.start - line[-1].end, 3) >= PAUSE_SECONDS
             or round(word.end - line[0].start, 3) > SEGMENT_SECONDS
@@ -847,15 +847,15 @@ def _as_written(text: str, raw: list[tuple[str, dict]]) -> list[tuple[str, dict]
     A word starts with a space where the text has one, as Whisper's words do. Where the letters
     of the text and of the words differ, the words stay as they are.
     """
-    text = unicodedata.normalize("NFC", " ".join(_TAG.sub(" ", text).split()))
+    text = unicodedata.normalize("NFC", " ".join(text.split()))
     letters = _letters(text)
     spoken: list[tuple[list[tuple[str, int]], dict]] = []
     for word, times in raw:
         if own := _letters(unicodedata.normalize("NFC", word)):
             spoken.append((own, times))
-        elif spoken:  # a mark of its own: the text places it, and its time counts
+        elif spoken and word.strip():  # a mark of its own: the text places it
             before, held = spoken[-1]
-            spoken[-1] = (before, {**held, "end": max(held["end"], times["end"])})
+            spoken[-1] = (before, {**held, "end": _end_with_mark(held["end"], times["end"])})
     if not spoken or [c for c, _ in letters] != [c for word, _ in spoken for c, _ in word]:
         return raw
     written, start, done = [], 0, 0
@@ -873,9 +873,33 @@ def _as_written(text: str, raw: list[tuple[str, dict]]) -> list[tuple[str, dict]
     return written
 
 
+def _end_with_mark(end: float, mark_end: float) -> float:
+    """When a word ends with a mark of its own after it, whose time must not hide a pause."""
+    return max(end, mark_end) if mark_end - end < PAUSE_SECONDS else end
+
+
+def _joined(last: Word, piece: Word) -> Word | None:
+    """The two as one word, or None where a line may have to end between them."""
+    if not any(char.isalnum() for char in piece.text):
+        return Word(last.start, _end_with_mark(last.end, piece.end), last.text + piece.text)
+    before, after = last.text[-1], piece.text[0]
+    unspaced = _UNSPACED.match(before) or _UNSPACED.match(after)
+    # In "real" + "ity" or "Кто" + "-то" a pause is a wrong time, not the end of a line.
+    may_part = unspaced or (after.isalnum() and not before.isalnum())
+    if may_part and round(piece.start - last.end, 3) >= PAUSE_SECONDS:
+        return None
+    if unspaced and last.text.rstrip(_CLOSING).endswith(_SENTENCE_END):
+        return None
+    if round(piece.end - last.start, 3) > SEGMENT_SECONDS:
+        return None
+    return Word(last.start, max(last.end, piece.end), last.text + piece.text)
+
+
 def _break(between: str) -> int:
     """Where the next word begins in what stands between the letters of two words."""
-    if ended := re.search(rf"[{re.escape(''.join(_SENTENCE_END))}]\S*(?=\s)", between):
+    if ended := re.search(
+        rf"[{re.escape(''.join(_SENTENCE_END))}]\S*(\s+[»”’)\]]+)?(?=\s)", between
+    ):
         return ended.end()
     if spaces := list(re.finditer(r"\s+", between)):
         return spaces[-1].start()
@@ -892,8 +916,9 @@ def _words(answer: dict, model: str) -> list[Word]:
     """
     words: list[Word] = []
     try:
-        raw = [(w["word"], w) for w in answer.get("words") or []]
-        raw = _as_written(str(answer.get("text") or ""), raw)
+        said = _TAG.sub(" ", str(answer.get("text") or ""))
+        raw = [(_TAG.sub("", w["word"]), w) for w in answer.get("words") or []]
+        raw = _as_written(said, raw)
         marked = any(text.startswith(" ") for text, _ in raw)
         boundary = False
         for text, times in raw:
@@ -905,12 +930,15 @@ def _words(answer: dict, model: str) -> list[Word]:
             if not (math.isfinite(word.start) and math.isfinite(word.end)):
                 raise ValueError("a time that is no number")
             # Unspaced scripts read the same either way, and stay apart so a line can end.
-            if marked and words and not boundary and not _unspaced(words[-1].text, piece):
-                last = words.pop()
-                word = Word(last.start, max(last.end, word.end), last.text + piece)
-            words.append(word)
+            piece_of_last = (
+                marked and words and not boundary and not _unspaced(words[-1].text, piece)
+            )
+            if piece_of_last and (together := _joined(words[-1], word)):
+                words[-1] = together
+            else:
+                words.append(word)
             boundary = False
-        complete = bool(words) or not str(answer.get("text") or "").strip()
+        complete = bool(words) or not said.strip()
     except (LookupError, TypeError, ValueError, AttributeError):
         complete = False
     if not complete:

@@ -8,12 +8,14 @@
 
 Text of a Transcript:
 
+- [ ] When one letter of the answer's `text` differs from its words, as with a note such as `[crowd talking noise]` from `fish-audio`, the whole Chunk loses the punctuation and spacing that only the text has. Align the two instead.
 - [ ] A word cut at the end of the overlap comes twice (`tomor tomorrow`) when the next Chunk times it after the overlap.
 - [ ] Silence before a late audio track or in a gap is kept. Preparing the audio in two passes (one fixed format first, then `aresample`) worked on 25 files; `aresample` alone lost speech or added false silence.
 
 Paying twice for one recording:
 
 - [ ] Codes of languages on neither provider's list count as one too (`eu`/`eus`/`baq` and about 85 more ISO 639 pairs).
+- [ ] A detected language reported by a name outside Qwen's 30, such as `ukrainian`, is stored as its code.
 - [ ] `cmn` counts as `zh`, `jw` as `jv`, `iw` as `he`, `in` as `id`, and a region such as `en-US` is dropped.
 
 Failures:
