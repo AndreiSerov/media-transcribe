@@ -23,4 +23,12 @@ From the review of 06:
 
 - [ ] `test_the_cloud_lock_is_no_other_librarys_whisper_lock` has a final assertion that can never fail by itself; drop it.
 
+From the review of 07 (all confirmed):
+
+- [ ] A key variable holding a byte that is not valid UTF-8 no longer fails every Run, local ones included. `read_stderr` measures it with `os.fsencode`.
+- [ ] A `marker` in the child's answer that is a list or an object no longer hides the error text.
+- [ ] The docstring of `tests/stub_child.py` lists the modes `keycyrillic` and `mentions`, and says that `slow` also writes `out`.
+
+For the user to decide: in the MCP server, a call with `force` that joins a running call without it can get the old stored Transcript, and is not told. The README documents that they share a Run, and it was so before the Cloud models.
+
 Known and left alone: two Libraries in one folder that differ only in extension (`library.db`, `library.sqlite`) share their Media folders. It was so before the Cloud Runs, and changing it would rename the documented `library-media/`.
