@@ -65,7 +65,7 @@ A full name reuses only that model's Transcript.
 - **Key:** read only from the `OPENROUTER_API_KEY` environment variable. The program doesn't load `.env`; `uv run --env-file .env media-transcribe ...` does. A stored Transcript is returned without a key or a request.
 - **Cost:** OpenRouter charges your credit, about $0.10 per hour of audio for the default model (other models differ). Each Run prints what it cost on stderr.
 - **Models:** the model must return word times. One that doesn't, such as `mistralai/voxtral-mini-transcribe-3-1`, gives an error after the request has been paid for.
-- **Length:** any. A recording longer than 15 minutes is cut into Chunks of 15 minutes that overlap by 10 seconds. They are sent one after another and joined into one text. Without `-l` each Chunk detects its own language, and the Transcript records the one with the most speech.
+- **Length:** any. A recording longer than 15 minutes is cut into Chunks of 15 minutes that overlap by 10 seconds. They are sent one after another and joined into one text. Without `-l` each Chunk detects its own language, and the Transcript records the one with the most speech. Silence before a late audio track, or a gap inside it, is left out, so the times after it are early by its length.
 
 The Transcript is stored under the full name, which `list` shows. `export -m` takes a full name, or `openrouter` for the newest Cloud Transcript. The MCP tool takes the same names (see [Agents in a sandbox](#agents-in-a-sandbox)).
 
