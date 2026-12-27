@@ -60,3 +60,15 @@ def test_the_readme_and_the_linux_notes_say_the_same_about_linux():
         assert "apt install ffmpeg" in text
     # ADR 0003 chose OpenRouter over a local engine on the server.
     assert "faster-whisper" not in linux
+
+
+def test_an_import_contract_keeps_the_http_client_in_the_cloud_module():
+    contracts = toml("pyproject.toml")["tool"]["importlinter"]["contracts"]
+    (contract,) = [c for c in contracts if c["name"] == "Only cloud talks HTTP"]
+    modules = {
+        f"media_transcribe.{p.stem}"
+        for p in (ROOT / "src/media_transcribe").glob("*.py")
+        if p.stem not in ("__init__", "cloud")
+    }
+    assert set(contract["source_modules"]) == modules
+    assert set(contract["forbidden_modules"]) == {"urllib", "http"}

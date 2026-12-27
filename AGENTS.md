@@ -1,6 +1,6 @@
 # media-transcribe
 
-A CLI that downloads media through `yt-dlp` and transcribes it locally with `mlx-whisper`. See `README.md` for usage and options.
+A CLI that downloads media through `yt-dlp` and transcribes it locally with `mlx-whisper`, or through OpenRouter when a Cloud model is named. See `README.md` for usage and options.
 
 Before feature work, read [`docs/agents/workflow.md`](docs/agents/workflow.md). Before any change, follow [`docs/agents/agreements.md`](docs/agents/agreements.md). Before naming anything, read [`GLOSSARY.md`](GLOSSARY.md).
 
@@ -24,11 +24,11 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 
 `scripts/check` passes. Work needing real hardware, permissions or accounts is marked `manual`, and the user runs it. Report it as not run.
 
-Tests fake `yt-dlp` and Whisper, so a change to downloading or transcription also needs a real run on a short public clip, such as `uv run media-transcribe 'https://www.youtube.com/watch?v=jNQXAC9IVRw' -m tiny`. Build fakes from what `yt-dlp` really returns: a guessed result shape once let the tests pass while Boosty folders were named `Video-...`. Report anything you could not run as not run.
+Tests fake `yt-dlp`, Whisper, ffmpeg and OpenRouter, so a change to downloading or transcription also needs a real run on a short public clip, such as `uv run media-transcribe 'https://www.youtube.com/watch?v=jNQXAC9IVRw' -m tiny`. Build fakes from what `yt-dlp` really returns: a guessed result shape once let the tests pass while Boosty folders were named `Video-...`. Report anything you could not run as not run.
 
 ## Running on a Linux VPS
 
-`mlx-whisper` and its Metal GPU exist only on a Mac with Apple Silicon, so local models don't run on Linux. A Run that needs one stops before the download and says to pass `-m openrouter`, which is not built yet (ADR 0003). The real run in "Done means" therefore needs a Mac for now.
+`mlx-whisper` and its Metal GPU exist only on a Mac with Apple Silicon, so local models don't run on Linux. A Run that needs one stops before the download and says to pass `-m openrouter`, which uploads the audio to OpenRouter and costs money (ADR 0003). The real run in "Done means" of a local model therefore needs a Mac.
 
 1. **Install:** `uv sync --frozen`. The platform markers in `pyproject.toml` leave out `mlx-whisper` and `huggingface-hub`.
 2. **System tools:** `ffmpeg` (`sudo apt install ffmpeg`) and Node.js. `yt-dlp` uses Node for YouTube.

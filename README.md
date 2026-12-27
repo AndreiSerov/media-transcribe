@@ -1,13 +1,14 @@
 # media-transcribe
 
-Transcribes a Boosty post, YouTube video, podcast episode or local file. Downloads go through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which covers many more sites. Transcription runs locally with `mlx-whisper`.
+Transcribes a Boosty post, YouTube video, podcast episode or local file. Downloads go through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which covers many more sites. Transcription runs locally with `mlx-whisper`, or, only when you name it, on a Cloud model through [OpenRouter](https://openrouter.ai/).
 
 ## Requirements
 
 - `ffmpeg`: `brew install ffmpeg` on macOS, `sudo apt install ffmpeg` on Debian or Ubuntu.
 - A Mac with Apple Silicon for the local models. `mlx-whisper` needs Metal and is installed only there.
+- An OpenRouter key and credit for Cloud models (see below).
 
-On Linux and other machines the package installs without `mlx-whisper`. A stored Transcript is still returned there, and `export`, `list` and `import` work. A Run that would need a local model stops before the download and says to pass `-m openrouter`. That option, transcription in the cloud, is not built yet (see [ADR 0003](docs/adr/0003-openrouter-for-hosted-transcription.md)), so for now new audio is transcribed only on Apple Silicon.
+On Linux and other machines the package installs without `mlx-whisper`. A stored Transcript is still returned there, and `export`, `list` and `import` work. A Run that would need a local model stops before the download and says to pass `-m openrouter`. That option transcribes in the cloud, which uploads the audio (see [Cloud models](#cloud-models)).
 
 ## Usage
 
@@ -24,13 +25,13 @@ To run it from any folder, install it with `uv tool install --editable .`.
 |---|---|
 | `-o`, `--out` | Export folder, `./transcripts` by default |
 | `--json` | Also write the segments with timings as `.json` |
-| `--force` | Run Whisper again even when the Library holds this Transcript |
-| `-m`, `--model` | `turbo` (default), `large-v3` (slower) or `tiny` (for quick checks) |
+| `--force` | Transcribe again even when the Library holds this Transcript |
+| `-m`, `--model` | Local: `turbo` (default), `large-v3` (slower) or `tiny` (for quick checks). Cloud: `openrouter` or `openrouter/<author>/<model>` |
 | `-l`, `--language` | Language code such as `ru`; detected if omitted |
 | `--browser` | Browser to read cookies from, needed for paid content |
 | `--item` | Item number in a multi-video post or feed, `1` by default |
 
-Every Transcript is stored in the Library, one SQLite database, keyed by what the Source is: the extractor, media id and item for a URL, and the content hash for a local file. `watch?v=X`, `youtu.be/X` and `&t=30` are one Source, and a renamed file is too. A second Run of a Source with the same model, and the same language or none asked for, returns the stored Transcript without Whisper. A different model or explicit language runs Whisper, and `--force` redoes it.
+Every Transcript is stored in the Library, one SQLite database, keyed by what the Source is: the extractor, media id and item for a URL, and the content hash for a local file. `watch?v=X`, `youtu.be/X` and `&t=30` are one Source, and a renamed file is too. A second Run of a Source with the same model, and the same language or none asked for, returns the stored Transcript without transcribing. A different model or explicit language transcribes again, and `--force` redoes it.
 
 The Library is at `$MEDIA_TRANSCRIBE_DB`, else `transcripts/library.db` in this checkout. Set the variable on a server, for example to a file in `/var/lib/media-transcribe`; the folder must exist. Back it up with the `.db` file (and its `-wal` file while a Run is going). Next to it sits `library.db.lock` (named after the database), which the Runs lock to take turns; it is never deleted, so leave it be. Only one Run uses Whisper at a time on the machine: the others print `waiting for another Run` on stderr, then usually find the Transcript ready.
 
@@ -41,7 +42,24 @@ A Run then writes an Export, flat in the `-o` folder:
 
 Downloaded media goes to `<library name>-media/` next to the Library (`library-media/` for `library.db`) and is deleted when the Run succeeds; a failed Run keeps it so a rerun resumes. Local files are used in place and never touched.
 
-A progress bar on stderr follows the download, then Whisper (by the share of the audio done). A reused Transcript shows no bar. The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
+A progress bar on stderr follows the download, then the transcription (Whisper by the share of the audio done; a Cloud model only at the end). A reused Transcript shows no bar. The Export path goes to stdout and everything else to stderr, so `less "$(uv run media-transcribe <url>)"` works.
+
+### Cloud models
+
+```sh
+export OPENROUTER_API_KEY=...
+uv run media-transcribe ~/Downloads/call.m4a -m openrouter/x-ai/grok-stt-2.0
+```
+
+`-m openrouter/<author>/<model>` sends the audio to that speech-to-text model on OpenRouter; the last part may carry a suffix such as `:free`. `-m openrouter` alone means `openrouter/microsoft/mai-transcribe-2.5`. The default stays local, and nothing is uploaded unless you name a Cloud model.
+
+- **What leaves the machine:** the audio of the whole recording, as mono MP3, with the language code if you give `-l`. It goes to OpenRouter and to a provider that may keep it. Don't use a Cloud model for audio you can't share, such as private conversations or paid content you may not pass on.
+- **Key:** read only from the `OPENROUTER_API_KEY` environment variable. The program doesn't load `.env`; `uv run --env-file .env media-transcribe ...` does. A stored Transcript is returned without a key or a request.
+- **Cost:** OpenRouter charges your credit, about $0.10 per hour of audio for the default model (other models differ). Each Run prints what it cost on stderr.
+- **Models:** the model must return word times. One that doesn't, such as `mistralai/voxtral-mini-transcribe-3-1`, gives an error after the request has been paid for.
+- **Length:** the recording goes in one request for now. Up to about 15 minutes is the supported length.
+
+The Transcript is stored under the full name, so `export -m` and `list` show it. The MCP tool takes local models only.
 
 ### `export` and `list`
 
@@ -84,7 +102,7 @@ The tool is `transcribe(source, model, language, item, browser, out, force)` and
 - There are no speaker labels.
 - `--browser` makes yt-dlp read that browser's cookie store and send the matching cookies to the site. Without the flag, no cookies are read.
 - Spotify's own shows use DRM and can't be downloaded. Use the show's RSS feed when it has one.
-- Models download from Hugging Face on first use. Audio and Transcripts never leave the machine.
+- Models download from Hugging Face on first use. With a local model, audio and Transcripts never leave the machine; a Cloud model receives the audio (see [Cloud models](#cloud-models)).
 
 ## Development
 

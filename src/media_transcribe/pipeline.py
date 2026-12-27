@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 
-from media_transcribe import export, library, sources, transcribe
+from media_transcribe import cloud, export, library, sources, transcribe
 from media_transcribe.errors import UserError
 from media_transcribe.transcript import Segment, Transcript
 
@@ -27,6 +27,18 @@ RERESOLVE_AFTER_SECONDS = 600.0
 # is 1.0, and the end event is sent once.
 Progress = Callable[[str, float | None], None]
 
+MODEL_FORMS = (
+    f"{', '.join(transcribe.MODELS)}, openrouter or openrouter/<author>/<model> "
+    "(such as openrouter/microsoft/mai-transcribe-2.5 or a name ending in :free)"
+)
+
+
+def check_model(model: str) -> str:
+    """Return model if it names a local model or a Cloud model, else say what would."""
+    if model in transcribe.MODELS or cloud.is_cloud_name(model):
+        return model
+    raise UserError(f"Unknown model {model!r}; accepted: {MODEL_FORMS}")
+
 
 def run(
     source: str,
@@ -40,7 +52,7 @@ def run(
     force: bool = False,
     progress: Progress | None = None,
 ) -> Path:
-    """Get the Transcript of source, from the Library or from Whisper, and return its Export."""
+    """Get the Transcript of source, from the Library or from a model, and return its Export."""
     if shutil.which("ffmpeg") is None:
         how = (
             "brew install ffmpeg"
@@ -49,6 +61,8 @@ def run(
         )
         raise UserError(f"ffmpeg is required: {how}")
     language = language.lower() if language else None
+    if cloud.is_cloud_name(model):
+        model = cloud.full_name(model, language)
     resolved = sources.resolve(source, browser, item)
     resolved_at = time.time()
     lib = library.open_library()
@@ -57,7 +71,10 @@ def run(
         if stored is not None:
             _say_reused(stored, model)
         else:
-            transcribe.require_local_model(model)
+            if cloud.is_cloud_name(model):
+                cloud.require_key()
+            else:
+                transcribe.require_local_model(model)
             with lib.run_lock(lambda: print("waiting for another Run", file=sys.stderr)):
                 if time.time() - resolved_at > RERESOLVE_AFTER_SECONDS:
                     resolved = _resolve_again(resolved, source, browser, item)
@@ -86,6 +103,8 @@ def export_stored(
     A Source is resolved for its key only (no download); a Source key needs no network.
     Without a model the newest Transcript of the key is exported.
     """
+    if model is not None and cloud.is_cloud_name(model):
+        model = cloud.full_name(model, None)
     if sources.is_key(target):
         key, slug = target, None
     else:
@@ -178,11 +197,32 @@ def _transcribe(
         media = sources.fetch(resolved, folder)
     print(f"Transcribing with {model}: {media.path.name}", file=sys.stderr)
     with _stage(report, "transcribe") as update:
-        transcript = transcribe.run(media.path, model=model, language=language, progress=update)
+        if cloud.is_cloud_name(model):
+            transcript = _run_cloud(media.path, model, language, update)
+        else:
+            transcript = transcribe.run(media.path, model=model, language=language, progress=update)
     stored = lib.store(resolved.key, source=source, title=media.title, transcript=transcript)
     if isinstance(resolved, sources.ResolvedUrl):
         shutil.rmtree(folder, ignore_errors=True)
     return stored
+
+
+def _run_cloud(
+    audio: Path, model: str, language: str | None, progress: Callable[[float], None]
+) -> Transcript:
+    """Transcribe in the cloud and say on stderr what it cost, also when it fails after paying."""
+    try:
+        result = cloud.run(audio, model=model, language=language, progress=progress)
+    except cloud.CloudError as error:
+        if error.cost:
+            _say_cost(error.cost)
+        raise
+    _say_cost(result.cost)
+    return result.transcript
+
+
+def _say_cost(cost: float) -> None:
+    print(f"Cost: ${cost:.4f}", file=sys.stderr)
 
 
 class Outcome(Enum):

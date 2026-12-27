@@ -5,7 +5,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from media_transcribe import export, pipeline, transcribe
+from media_transcribe import export, pipeline
 from media_transcribe.errors import UserError
 
 
@@ -25,9 +25,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("-o", "--out", type=Path, default=Path("transcripts"), help="Export folder")
     parser.add_argument("--json", action="store_true", help="also write the segments as .json")
     parser.add_argument(
-        "--force", action="store_true", help="run Whisper again even if a Transcript is stored"
+        "--force", action="store_true", help="transcribe again even if a Transcript is stored"
     )
-    parser.add_argument("-m", "--model", choices=transcribe.MODELS, default="turbo")
+    parser.add_argument(
+        "-m", "--model", type=_model, default="turbo", help=f"default turbo: {pipeline.MODEL_FORMS}"
+    )
     parser.add_argument("-l", "--language", help="language code such as ru; detected if omitted")
     parser.add_argument(
         "--browser",
@@ -40,6 +42,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="which item of a multi-video post or feed; feeds usually list the newest first",
     )
     return parser.parse_args(argv)
+
+
+def _model(name: str) -> str:
+    try:
+        return pipeline.check_model(name)
+    except UserError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 class Bar:
@@ -86,9 +95,7 @@ def _parse_export(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("target", help="a Source (URL or file) or a Source key")
     parser.add_argument("-o", "--out", type=Path, default=Path("transcripts"), help="Export folder")
     parser.add_argument("--json", action="store_true", help="also write the segments as .json")
-    parser.add_argument(
-        "-m", "--model", choices=transcribe.MODELS, help="export this model's Transcript"
-    )
+    parser.add_argument("-m", "--model", type=_model, help="export this model's Transcript")
     parser.add_argument("--browser", help="browser whose cookies resolve a paid Source")
     parser.add_argument("--item", type=int, default=1, help="which item of a post or feed")
     return parser.parse_args(argv)

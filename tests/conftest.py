@@ -1,12 +1,18 @@
 import copy
+import io
+import json
 import os
 import shutil
+import subprocess
+from email.message import Message
 from pathlib import Path
 from typing import ClassVar
+from urllib.error import HTTPError
 
 import pytest
+from support import load
 
-from media_transcribe import sources, transcribe
+from media_transcribe import cloud, sources, transcribe
 
 
 @pytest.fixture(autouse=True)
@@ -97,3 +103,82 @@ def library_db(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("library") / "library.db"
     monkeypatch.setenv("MEDIA_TRANSCRIBE_DB", str(path))
     return path
+
+
+KEY = "sk-or-test-0123456789"
+
+
+@pytest.fixture(autouse=True)
+def no_real_openrouter(monkeypatch):
+    """No test sends a request or sees the machine's key; the `openrouter` fake replaces this."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test reached for the real OpenRouter")
+
+    monkeypatch.setattr(cloud, "urlopen", refuse)
+
+
+@pytest.fixture
+def openrouter(monkeypatch):
+    """Fake the HTTP call to OpenRouter, with a key set.
+
+    It answers `answer` (a recorded response by default), or `status` with an error body.
+    """
+
+    class Fake:
+        answer: ClassVar[dict] = load("mai-transcribe-2.5.json")
+        status: ClassVar[int] = 200
+        error: ClassVar[Exception | None] = None
+        requests: ClassVar[list] = []  # the urllib requests, in order
+        timeouts: ClassVar[list] = []
+
+        @classmethod
+        def sent(cls) -> list[dict]:
+            return [json.loads(request.data) for request in cls.requests]
+
+        @classmethod
+        def open(cls, request, timeout=None):
+            cls.requests.append(request)
+            cls.timeouts.append(timeout)
+            if cls.error:
+                raise cls.error
+            body = io.BytesIO(json.dumps(cls.answer).encode())
+            if cls.status >= 400:
+                raise HTTPError(request.full_url, cls.status, "error", Message(), body)
+            return body
+
+    Fake.answer = load("mai-transcribe-2.5.json")
+    Fake.status = 200
+    Fake.error = None
+    Fake.requests = []
+    Fake.timeouts = []
+    monkeypatch.setattr(cloud, "urlopen", Fake.open)
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    return Fake
+
+
+@pytest.fixture
+def ffmpeg(monkeypatch, has_ffmpeg):
+    """Fake the ffmpeg call: it records the command and writes the file named last."""
+
+    class Fake:
+        commands: ClassVar[list[list[str]]] = []
+        returncode: ClassVar[int] = 0
+
+        @classmethod
+        def run(cls, command, **kwargs):
+            cls.commands.append(command)
+            if cls.returncode == 0:
+                Path(command[-1]).write_bytes(MP3)
+            return subprocess.CompletedProcess(
+                command, cls.returncode, b"", b"noise\nsource.m4a: Invalid data found\n"
+            )
+
+    Fake.commands = []
+    Fake.returncode = 0
+    monkeypatch.setattr(cloud, "run_ffmpeg", Fake.run)
+    return Fake
+
+
+MP3 = b"ID3 not really audio"
